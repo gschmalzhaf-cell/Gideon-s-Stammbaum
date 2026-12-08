@@ -1,0 +1,332 @@
+"""Datenmodell für Gideon's Stammbaum.
+
+Personen und Familien werden als JSON gespeichert. Datumsangaben sind
+Freitext (z. B. "12.03.1950" oder "März 1950"), für Sortierung und
+Altersberechnung wird zusätzlich ein ISO-Schlüssel (YYYY-MM-DD bzw. YYYY)
+abgeleitet, sofern das Datum maschinenlesbar ist.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from dataclasses import dataclass, field, asdict
+from pathlib import Path
+
+EVENT_KINDS = [
+    "Geburt",
+    "Tod",
+    "Hochzeit",
+    "Scheidung",
+    "Adoption",
+    "Verlobung",
+    "Umzug",
+    "Taufe",
+    "Beruf",
+    "Sonstiges",
+]
+
+GENDER_LABELS = {"m": "männlich", "f": "weiblich", "d": "divers"}
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+def date_sort_key(date_text: str) -> str:
+    """Leitet aus einem Freitext-Datum einen sortierbaren Schlüssel ab.
+
+    Unterstützt "YYYY-MM-DD", "YYYY.MM.DD", "DD.MM.YYYY" und "YYYY".
+    Unbekannte Formate liefern "" (sortiert zuletzt, stabil per Originaltext).
+    """
+    if not date_text:
+        return ""
+    text = date_text.strip()
+    m = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", text)
+    if m:
+        return f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+    m = re.fullmatch(r"(\d{4})\.(\d{1,2})\.(\d{1,2})", text)
+    if m:
+        return f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+    m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})\.(\d{4})", text)
+    if m:
+        return f"{int(m.group(3)):04d}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
+    m = re.fullmatch(r"(\d{4})", text)
+    if m:
+        return f"{int(m.group(1)):04d}"
+    return ""
+
+
+@dataclass
+class Event:
+    kind: str = "Sonstiges"
+    date: str = ""
+    place: str = ""
+    note: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @staticmethod
+    def from_dict(d: dict) -> "Event":
+        return Event(
+            kind=str(d.get("kind", "Sonstiges")),
+            date=str(d.get("date", "")),
+            place=str(d.get("place", "")),
+            note=str(d.get("note", "")),
+        )
+
+
+@dataclass
+class Person:
+    id: str = field(default_factory=new_id)
+    given_names: str = ""        # Vornamen
+    birth_name: str = ""         # Geburtsname
+    surname: str = ""            # (aktueller) Familienname
+    gender: str = "d"            # m / f / d
+    birth_date: str = ""
+    birth_place: str = ""
+    death_date: str = ""
+    death_place: str = ""
+    photo: str = ""              # Dateipfad zum Bild (PNG/GIF)
+    notes: str = ""
+    events: list[Event] = field(default_factory=list)
+
+    def full_name(self) -> str:
+        parts = [p for p in (self.given_names, self.surname or self.birth_name) if p]
+        return " ".join(parts) or "(unbenannt)"
+
+    def life_span(self) -> str:
+        b = self.birth_date or "?"
+        d = self.death_date
+        return f"* {b}" + (f"  † {d}" if d else "")
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d["events"] = [e.to_dict() for e in self.events]
+        return d
+
+    @staticmethod
+    def from_dict(d: dict) -> "Person":
+        p = Person(
+            id=str(d.get("id") or new_id()),
+            given_names=str(d.get("given_names", "")),
+            birth_name=str(d.get("birth_name", "")),
+            surname=str(d.get("surname", "")),
+            gender=str(d.get("gender", "d")),
+            birth_date=str(d.get("birth_date", "")),
+            birth_place=str(d.get("birth_place", "")),
+            death_date=str(d.get("death_date", "")),
+            death_place=str(d.get("death_place", "")),
+            photo=str(d.get("photo", "")),
+            notes=str(d.get("notes", "")),
+        )
+        p.events = [Event.from_dict(e) for e in d.get("events", [])]
+        return p
+
+
+@dataclass
+class Family:
+    """Eine Familie: Partner + gemeinsame Kinder + Familienereignisse."""
+
+    id: str = field(default_factory=new_id)
+    partner_ids: list[str] = field(default_factory=list)
+    child_ids: list[str] = field(default_factory=list)
+    marriage_date: str = ""
+    marriage_place: str = ""
+    divorce_date: str = ""
+    divorce_place: str = ""
+    note: str = ""
+    events: list[Event] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d["events"] = [e.to_dict() for e in self.events]
+        return d
+
+    @staticmethod
+    def from_dict(d: dict) -> "Family":
+        f = Family(
+            id=str(d.get("id") or new_id()),
+            partner_ids=[str(p) for p in d.get("partner_ids", [])],
+            child_ids=[str(c) for c in d.get("child_ids", [])],
+            marriage_date=str(d.get("marriage_date", "")),
+            marriage_place=str(d.get("marriage_place", "")),
+            divorce_date=str(d.get("divorce_date", "")),
+            divorce_place=str(d.get("divorce_place", "")),
+            note=str(d.get("note", "")),
+        )
+        f.events = [Event.from_dict(e) for e in d.get("events", [])]
+        return f
+
+
+class FamilyTree:
+    def __init__(self) -> None:
+        self.persons: dict[str, Person] = {}
+        self.families: dict[str, Family] = {}
+        self.root_ids: list[str] = []  # Startpersonen der Anzeige
+
+    # --- Personen -----------------------------------------------------
+    def add_person(self, person: Person | None = None) -> Person:
+        p = person or Person()
+        self.persons[p.id] = p
+        return p
+
+    def get_person(self, pid: str) -> Person | None:
+        return self.persons.get(pid)
+
+    def delete_person(self, pid: str) -> None:
+        self.persons.pop(pid, None)
+        self.root_ids = [r for r in self.root_ids if r != pid]
+        for fam in self.families.values():
+            fam.partner_ids = [p for p in fam.partner_ids if p != pid]
+            fam.child_ids = [c for c in fam.child_ids if c != pid]
+
+    # --- Familien -----------------------------------------------------
+    def add_family(self, family: Family | None = None) -> Family:
+        f = family or Family()
+        self.families[f.id] = f
+        return f
+
+    def families_of(self, pid: str) -> list[Family]:
+        return [f for f in self.families.values() if pid in f.partner_ids or pid in f.child_ids]
+
+    def parent_families(self, pid: str) -> list[Family]:
+        return [f for f in self.families.values() if pid in f.child_ids]
+
+    def families_with_children(self, pid: str) -> list[Family]:
+        return [f for f in self.families.values() if pid in f.partner_ids and f.child_ids]
+
+    def spouses(self, pid: str) -> list[Person]:
+        result: list[Person] = []
+        for f in self.families.values():
+            if pid in f.partner_ids:
+                for other in f.partner_ids:
+                    if other != pid and other in self.persons:
+                        result.append(self.persons[other])
+        return result
+
+    def children(self, pid: str) -> list[Person]:
+        result: list[Person] = []
+        for f in self.families_with_children(pid):
+            for cid in f.child_ids:
+                if cid in self.persons:
+                    result.append(self.persons[cid])
+        return result
+
+    def parents(self, pid: str) -> list[Person]:
+        result: list[Person] = []
+        for f in self.parent_families(pid):
+            for ppid in f.partner_ids:
+                if ppid in self.persons:
+                    result.append(self.persons[ppid])
+        return result
+
+    def add_partner(self, pid: str, partner: Person | None = None,
+                    with_children: bool = True) -> tuple[Person, Family]:
+        p = self.add_person(partner)
+        fam = self.add_family()
+        fam.partner_ids = [pid, p.id]
+        if not with_children:
+            pass
+        return p, fam
+
+    def add_child(self, parent_pid: str, child: Person | None = None) -> tuple[Person, Family | None]:
+        """Kind zur Familie des Elternteils hinzufügen (legt Familie an, falls nötig)."""
+        c = self.add_person(child)
+        fams = self.families_with_children(parent_pid) or [
+            f for f in self.families.values() if parent_pid in f.partner_ids
+        ]
+        if fams:
+            fam = fams[0]
+            if c.id not in fam.child_ids:
+                fam.child_ids.append(c.id)
+            return c, fam
+        fam = self.add_family()
+        fam.partner_ids = [parent_pid]
+        fam.child_ids = [c.id]
+        return c, fam
+
+    def add_parent(self, child_pid: str, parent: Person | None = None) -> tuple[Person, Family]:
+        p = self.add_person(parent)
+        fams = self.parent_families(child_pid)
+        if fams:
+            fam = fams[0]
+            if p.id not in fam.partner_ids:
+                fam.partner_ids.append(p.id)
+            return p, fam
+        fam = self.add_family()
+        fam.partner_ids = [p.id]
+        fam.child_ids = [child_pid]
+        return p, fam
+
+    # --- Teilbäume ----------------------------------------------------
+    def descendants(self, pid: str) -> set[str]:
+        seen: set[str] = set()
+        stack = [pid]
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            for c in self.children(cur):
+                stack.append(c.id)
+        return seen
+
+    def ancestors(self, pid: str) -> set[str]:
+        seen: set[str] = set()
+        stack = [pid]
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            for p in self.parents(cur):
+                stack.append(p.id)
+        return seen
+
+    def subtree_ids(self, pid: str, mode: str) -> set[str]:
+        """mode: 'all' | 'ancestors' | 'descendants' | 'branch' (Nebenzweig)."""
+        if mode == "ancestors":
+            return self.ancestors(pid)
+        if mode == "descendants":
+            return self.descendants(pid)
+        if mode == "branch":
+            return self.descendants(pid) | {p.id for p in self.parents(pid)}
+        return set(self.persons.keys())
+
+    # --- Persistenz ---------------------------------------------------
+    def to_dict(self) -> dict:
+        return {
+            "app": "Gideon's Stammbaum",
+            "version": 1,
+            "persons": [p.to_dict() for p in self.persons.values()],
+            "families": [f.to_dict() for f in self.families.values()],
+            "root_ids": list(self.root_ids),
+        }
+
+    @staticmethod
+    def from_dict(d: dict) -> "FamilyTree":
+        tree = FamilyTree()
+        for pd in d.get("persons", []):
+            p = Person.from_dict(pd)
+            tree.persons[p.id] = p
+        for fd in d.get("families", []):
+            f = Family.from_dict(fd)
+            tree.families[f.id] = f
+        tree.root_ids = [str(r) for r in d.get("root_ids", []) if r in tree.persons]
+        if not tree.root_ids and tree.persons:
+            tree.root_ids = [next(iter(tree.persons))]
+        return tree
+
+    def save(self, path: str | Path) -> None:
+        Path(path).write_text(
+            json.dumps(self.to_dict(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    @staticmethod
+    def load(path: str | Path) -> "FamilyTree":
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return FamilyTree.from_dict(data)
