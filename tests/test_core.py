@@ -56,6 +56,7 @@ from stammbaum.layout import (
 )
 from stammbaum.model import (
     CHILD_RELATION_TYPES,
+    Event,
     Family,
     FamilyTree,
     Person,
@@ -2128,6 +2129,60 @@ class TestV15DynamicDesignAndBrandingFreeExports(unittest.TestCase):
             ged = export_gedcom(tree)
             self.assertNotIn("Gideon's Stammbaum", ged)
             self.assertNotIn("GIDEONS_STAMMBAUM", ged)
+
+
+class TestV15VersesAndEventImages(unittest.TestCase):
+    def test_event_verse_images_and_marriage_verse_roundtrip(self):
+        tree = build_sample_tree()
+        p = next(iter(tree.persons.values()))
+        ev = Event(kind="Taufe", date="01.05.1975", place="St. Marien",
+                   note="Paten: …", verse="Der Herr ist mein Hirte", images=["/tmp/taufe1.jpg", "/tmp/taufe2.png"])
+        p.events.append(ev)
+        fam = next(iter(tree.families.values()))
+        fam.marriage_verse = "Was Gott zusammengefügt hat …"
+        raw = json.dumps(tree.to_dict(), ensure_ascii=False)
+        loaded = FamilyTree.from_dict(json.loads(raw))
+        lp = loaded.persons[p.id]
+        self.assertEqual(lp.events[-1].verse, "Der Herr ist mein Hirte")
+        self.assertEqual(lp.events[-1].images, ["/tmp/taufe1.jpg", "/tmp/taufe2.png"])
+        self.assertEqual(loaded.families[fam.id].marriage_verse, "Was Gott zusammengefügt hat …")
+        # Abwärtskompatibilität: alte Dateien ohne die neuen Felder laden sauber
+        old = json.loads(raw)
+        for pe in old["persons"]:
+            for e in pe.get("events", []):
+                e.pop("verse", None)
+                e.pop("images", None)
+        for fe in old["families"]:
+            fe.pop("marriage_verse", None)
+        loaded_old = FamilyTree.from_dict(old)
+        self.assertEqual(loaded_old.persons[p.id].events[-1].verse, "")
+        self.assertEqual(loaded_old.persons[p.id].events[-1].images, [])
+        self.assertEqual(loaded_old.families[fam.id].marriage_verse, "")
+
+    def test_chronicle_shows_verse_and_images_and_bundle_collects_event_images(self):
+        tree = build_sample_tree()
+        p = next(iter(tree.persons.values()))
+        with tempfile.TemporaryDirectory() as tmp:
+            img = Path(tmp) / "taufe.png"
+            img.write_bytes(base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+            ))
+            p.events.append(Event(kind="Konfirmation", date="1990", verse="Gott ist Liebe", images=[str(img)]))
+            fam = next(iter(tree.families.values()))
+            fam.marriage_verse = "Trauvers-Test 1Joh4"
+            html_path = generate_chronicle_html(tree, Path(tmp) / "c.html", config=None, use_ai=False)
+            html_text = html_path.read_text(encoding="utf-8")
+            self.assertIn("Gott ist Liebe", html_text)
+            self.assertIn("Trauvers-Test 1Joh4", html_text)
+            self.assertIn("ev-img", html_text)
+            self.assertIn("data:image/png;base64,", html_text)
+            bundle_path = export_bundle(tree, Path(tmp) / "b.stammbaum.zip")
+            with zipfile.ZipFile(bundle_path) as zf:
+                names = zf.namelist()
+                self.assertIn("media/taufe.png", names)
+                data = json.loads(zf.read("tree.json").decode("utf-8"))
+                ev_imgs = [e["images"] for pe in data["persons"] for e in pe.get("events", []) if e.get("images")]
+                self.assertIn(["media/taufe.png"], ev_imgs)
 
 
 if __name__ == "__main__":

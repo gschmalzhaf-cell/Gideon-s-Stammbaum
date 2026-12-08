@@ -1481,6 +1481,13 @@ def generate_chronicle_html(
             else ""
         )
 
+        marriage_verse = getattr(fam, "marriage_verse", "").strip()
+        fam_verse_html = (
+            f'<blockquote class="fam-verse">❝ {html.escape(marriage_verse)}</blockquote>'
+            if marriage_verse
+            else ""
+        )
+
         family_cards_html.append(
             f'<article class="family-card" id="family-{html.escape(fam.id)}">'
             f'<div class="family-header">'
@@ -1488,6 +1495,7 @@ def generate_chronicle_html(
             f'<h3>{partner_links}</h3>'
             f'</div>'
             f'<div class="family-meta">{"".join(meta_bits)}</div>'
+            f'{fam_verse_html}'
             f'{children_html}'
             f'{fam_note_html}'
             f'</article>'
@@ -1590,7 +1598,21 @@ def generate_chronicle_html(
                 line = " · ".join(bits)
                 if ev.note:
                     line += f" — {html.escape(ev.note)}"
-                ev_items.append(f"<li>{line}</li>")
+                ev_html = f"<li>{line}"
+                verse = getattr(ev, "verse", "").strip()
+                if verse:
+                    ev_html += f'<blockquote class="ev-verse">❝ {html.escape(verse)}</blockquote>'
+                imgs = [str(x) for x in getattr(ev, "images", []) if str(x).strip()]
+                if imgs:
+                    thumbs = []
+                    for img_path in imgs:
+                        uri = _image_to_data_uri(img_path)
+                        if uri:
+                            thumbs.append(f'<img class="ev-img" src="{uri}" alt="{html.escape(os.path.basename(img_path))}" loading="lazy">')
+                    if thumbs:
+                        ev_html += f'<div class="ev-images">{"".join(thumbs)}</div>'
+                ev_html += "</li>"
+                ev_items.append(ev_html)
             events_html = f'<div class="person-events"><h4>Ereignisse</h4><ul>{"".join(ev_items)}</ul></div>'
 
         notes_html = ""
@@ -1900,6 +1922,28 @@ def generate_chronicle_html(
       margin: 10px 0 0;
       font-style: italic;
       color: var(--subtext);
+    }}
+    .fam-verse, .ev-verse {{
+      margin: 8px 0 0;
+      padding: 6px 12px;
+      border-left: 3px solid var(--accent);
+      font-style: italic;
+      color: var(--subtext);
+      background: var(--box-fill);
+      border-radius: 0 8px 8px 0;
+    }}
+    .ev-images {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 6px;
+    }}
+    .ev-img {{
+      width: 96px;
+      height: 72px;
+      object-fit: cover;
+      border-radius: 8px;
+      border: 1px solid var(--box-shadow);
     }}
     .muted {{
       color: var(--subtext);
