@@ -1,0 +1,25 @@
+name: Tests
+
+on:
+  push:
+    branches: [main, "vibe/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Unit-Tests
+        run: python -m unittest discover -s tests -v
+      - name: Kompilierprüfung aller Module
+        run: python -c "import compileall, sys; ok = compileall.compile_file('main.py', quiet=1) and compileall.compile_dir('stammbaum', quiet=1); sys.exit(0 if ok else 1)"

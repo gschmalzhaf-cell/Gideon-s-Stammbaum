@@ -1,0 +1,17 @@
+{
+  "app": "Gideon's Stammbaum",
+  "version": 1,
+  "persons": [
+    {"id": "gideon01", "given_names": "Gideon", "birth_name": "", "surname": "Mustermann", "gender": "m", "birth_date": "01.01.1950", "birth_place": "Berlin", "death_date": "", "death_place": "", "photo": "", "notes": "Stammvater", "events": []},
+    {"id": "anna01", "given_names": "Anna", "birth_name": "Beispiel", "surname": "Mustermann", "gender": "f", "birth_date": "1952", "birth_place": "Hamburg", "death_date": "", "death_place": "", "photo": "", "notes": "", "events": []},
+    {"id": "clara01", "given_names": "Clara", "birth_name": "Mustermann", "surname": "Beispiel", "gender": "f", "birth_date": "1975", "birth_place": "Berlin", "death_date": "", "death_place": "", "photo": "", "notes": "", "events": [{"kind": "Hochzeit", "date": "03.09.2001", "place": "Berlin", "note": ""}]},
+    {"id": "ben01", "given_names": "Ben", "birth_name": "", "surname": "Mustermann", "gender": "m", "birth_date": "1978", "birth_place": "Berlin", "death_date": "2010", "death_place": "", "photo": "", "notes": "", "events": []},
+    {"id": "otto01", "given_names": "Otto", "birth_name": "", "surname": "Mustermann", "gender": "m", "birth_date": "1920", "birth_place": "Königsberg", "death_date": "1990", "death_place": "Berlin", "photo": "", "notes": "", "events": []},
+    {"id": "frieda01", "given_names": "Frieda", "birth_name": "Schulz", "surname": "Mustermann", "gender": "f", "birth_date": "1924", "birth_place": "Berlin", "death_date": "2001", "death_place": "Berlin", "photo": "", "notes": "", "events": []}
+  ],
+  "families": [
+    {"id": "fam01", "partner_ids": ["gideon01", "anna01"], "child_ids": ["clara01", "ben01"], "marriage_date": "12.06.1974", "marriage_place": "Berlin", "divorce_date": "", "divorce_place": "", "note": "", "events": [{"kind": "Hochzeit", "date": "12.06.1974", "place": "Berlin", "note": ""}]},
+    {"id": "fam02", "partner_ids": ["otto01", "frieda01"], "child_ids": ["gideon01"], "marriage_date": "1945", "marriage_place": "", "divorce_date": "", "divorce_place": "", "note": "", "events": []}
+  ],
+  "root_ids": ["gideon01"]
+}
