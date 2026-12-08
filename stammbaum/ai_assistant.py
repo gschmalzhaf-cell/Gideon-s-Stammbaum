@@ -2115,7 +2115,7 @@ def generate_chronicle_html(
 <body>
   <main class="book">
     <header class="cover">
-      <div class="cover-kicker">Gideon&rsquo;s Stammbaum &middot; Familienbuch</div>
+      <div class="cover-kicker">Familienbuch</div>
       <h1>{html.escape(book_title)}</h1>
       <div class="cover-sub">{html.escape(book_subtitle)}</div>
       <div class="cover-rule"></div>
@@ -2178,7 +2178,7 @@ def generate_chronicle_html(
     </section>
 
     <footer class="colophon">
-      Gedruckt &amp; zusammengestellt mit Gideon&rsquo;s Stammbaum am {today_str}.
+      Gedruckt &amp; zusammengestellt am {today_str}.
     </footer>
   </main>
 </body>
@@ -2798,3 +2798,21 @@ def suggest_ai_design(
 
     return _finalize_design_proposal(parsed, offline_proposal)
 
+
+
+def parse_design_proposal_text(raw_text: str, tree: FamilyTree) -> dict[str, Any]:
+    """Parst einen per Copy & Paste \u00fcbernommenen KI-Designvorschlag (JSON, auch mit ```-Fences).
+
+    Wird z. B. verwendet, wenn der Designvorschlag au\u00dferhalb der App erstellt und als Text
+    eingef\u00fcgt wird. Ung\u00fcltiges JSON wirft ValueError.
+    """
+    profile = _inspect_tree_for_design(tree)
+    fallback = _generate_offline_design(profile)
+    cleaned = _strip_json_fences((raw_text or "").strip())
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Kein g\u00fcltiges JSON im Designvorschlag: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("Der Designvorschlag muss ein JSON-Objekt sein.")
+    return _finalize_design_proposal(parsed, fallback)

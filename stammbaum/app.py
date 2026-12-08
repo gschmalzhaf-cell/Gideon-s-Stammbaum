@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,7 @@ from .ai_assistant import (
     generate_chronicle_html,
     load_ai_config,
     merge_extracted_into_tree,
+    parse_design_proposal_text,
     save_ai_config,
     suggest_ai_design,
     suggest_person_bio,
@@ -168,6 +170,10 @@ class StammbaumApp(tk.Tk):
         self._layout_box: ttk.Combobox | None = None
 
         self.scale = 1.0
+        self._applied_tree_scale = 1.0
+        self.animations_var = tk.BooleanVar(value=True)
+        self._anim_after_id: str | None = None
+        self._pending_pills: list[tuple] = []
         self._pan_start = [0, 0]
         self._drag_moved = False
         self._layout: Layout | None = None
@@ -865,6 +871,11 @@ class StammbaumApp(tk.Tk):
             tb2, text=i18n.tr("zoom_fit"), style="Toolbar.TButton", command=self.zoom_fit
         ).pack(side=tk.LEFT, padx=2)
 
+        ttk.Separator(tb2, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=5, pady=2)
+        ttk.Checkbutton(
+            tb2, text=i18n.tr("animations_toggle"), variable=self.animations_var
+        ).pack(side=tk.LEFT, padx=2)
+
         ttk.Separator(self, orient=tk.HORIZONTAL).pack(side=tk.TOP, fill=tk.X)
 
         # Hauptbereich: Canvas + Scrollbars + Legende links, Editor rechts
@@ -1006,6 +1017,7 @@ class StammbaumApp(tk.Tk):
         def toggle_birth_given() -> None:
             if self._given_changed_var and self._given_changed_var.get():
                 birth_given_box.grid(row=5, column=0, sticky="ew", padx=(18, 8), pady=(0, 4))
+                self._scroll_tab_to_widget(birth_given_box)
             else:
                 birth_given_box.grid_remove()
 
@@ -1048,6 +1060,7 @@ class StammbaumApp(tk.Tk):
         def toggle_surname_diff() -> None:
             if self._surname_diff_var and self._surname_diff_var.get():
                 surname_box.grid(row=9, column=0, sticky="ew", padx=(18, 8), pady=(0, 4))
+                self._scroll_tab_to_widget(surname_box)
             else:
                 surname_box.grid_remove()
 
@@ -1469,6 +1482,20 @@ class StammbaumApp(tk.Tk):
         c.after_idle(_update_sr)
         return inner
 
+    def _scroll_tab_to_widget(self, widget) -> None:
+        """Scrollt den aktiven Editor-Tab, damit das Widget (z. B. Checkbox-Inhalt) sichtbar wird."""
+        try:
+            widget.update_idletasks()
+            wy = widget.winfo_y()
+            for c in list(self._tab_canvases):
+                if c.winfo_exists():
+                    bbox = c.bbox("all")
+                    if bbox and bbox[3] > bbox[1]:
+                        c.yview_moveto(max(0.0, min(1.0, (wy - 60.0) / (bbox[3] - bbox[1]))))
+                    break
+        except tk.TclError:
+            pass
+
     # ---------------------------------------------------------- Shortcuts & Canvas
     def _bind_shortcuts(self) -> None:
         self.bind_all("<Control-n>", lambda _e: self.new_tree())
@@ -1583,13 +1610,20 @@ class StammbaumApp(tk.Tk):
         self._zoom_at(1.12 if e.delta > 0 else 1 / 1.12, e.x, e.y)
 
     def _zoom_at(self, factor: float, sx: int, sy: int) -> None:
+        if self._anim_after_id is not None:
+            try:
+                self.after_cancel(self._anim_after_id)
+            except Exception:
+                pass
+            self._anim_after_id = None
         new_scale = max(0.25, min(3.0, self.scale * factor))
-        actual = new_scale / self.scale
+        actual = new_scale / max(self._applied_tree_scale, 1e-6)
         if abs(actual - 1.0) < 1e-4:
             return
         cx = self.canvas.canvasx(sx)
         cy = self.canvas.canvasy(sy)
         self.scale = new_scale
+        self._applied_tree_scale = new_scale
         self.canvas.scale("tree", cx, cy, actual, actual)
         self.canvas.configure(scrollregion=self.canvas.bbox("tree") or (0, 0, 1, 1))
         self.zoom_label.configure(text=f"{int(round(self.scale * 100))} %")
@@ -3178,8 +3212,8 @@ class StammbaumApp(tk.Tk):
         self.apply_editor_safely()
         dlg = tk.Toplevel(self)
         dlg.title(i18n.tr("ai_design_title"))
-        dlg.geometry("560x580")
-        dlg.minsize(480, 480)
+        dlg.geometry("560x660")
+        dlg.minsize(480, 560)
         dlg.transient(self)
         dlg.grab_set()
         self._style_dialog(dlg)
@@ -3207,6 +3241,28 @@ class StammbaumApp(tk.Tk):
             text=i18n.tr("ai_design_use_ai"),
             variable=use_ai_var,
         ).pack(anchor=tk.W, padx=14, pady=(8, 6))
+
+        # Extern erstellten KI-Designvorschlag (JSON) per Copy & Paste einfuegen
+        paste_box = ttk.LabelFrame(dlg, text=i18n.tr("ai_design_paste_hint"), padding=8)
+        paste_box.pack(fill=tk.X, padx=14, pady=(2, 8))
+        paste_text = tk.Text(paste_box, height=4, wrap=tk.WORD, font=(UI_FONT, 9))
+        self._style_tk_text(paste_text)
+        paste_text.pack(fill=tk.BOTH, expand=True)
+
+        def do_paste() -> None:
+            raw = paste_text.get("1.0", tk.END).strip()
+            if not raw:
+                return
+            try:
+                prop = parse_design_proposal_text(raw, self.tree)
+            except ValueError as exc:
+                messagebox.showerror(i18n.tr("ai_design_title"), f"{i18n.tr('ai_design_paste_error')}\n\n{exc}", parent=dlg)
+                return
+            render_proposal(prop)
+
+        ttk.Button(
+            paste_box, text=i18n.tr("ai_design_paste_btn"), command=do_paste
+        ).pack(anchor=tk.W, pady=(6, 0))
 
         state: dict[str, object] = {"proposal": None}
 
@@ -3517,7 +3573,7 @@ class StammbaumApp(tk.Tk):
         # 6. Titel & Motto / Untertitel
         cur_theme = get_theme(theme_var.get())
         ttk.Label(body, text=i18n.tr("export_title")).pack(anchor=tk.W, **pad)
-        title_var = tk.StringVar(value=i18n.tr("app_title"))
+        title_var = tk.StringVar(value=i18n.tr("default_export_title"))
         ttk.Entry(body, textvariable=title_var).pack(fill=tk.X)
 
         ttk.Label(body, text=i18n.tr("export_motto")).pack(anchor=tk.W, **pad)
@@ -3756,6 +3812,33 @@ class StammbaumApp(tk.Tk):
                 self.canvas.create_line(sx - sz, sy, sx + sz, sy, fill=orn, width=1.5, tags=tags)
                 self.canvas.create_line(sx, sy - sz, sx, sy + sz, fill=orn, width=1.5, tags=tags)
                 self.canvas.create_oval(sx - 2, sy - 2, sx + 2, sy + 2, fill=acc, outline="", tags=tags)
+        elif artwork == "festlich":
+            import zlib as _zlib
+            rnd = random.Random(_zlib.crc32(str(self._active_monogram or "festlich").encode("utf-8")))
+            self.canvas.create_rectangle(x0 + 8, y0 + 8, x1 - 8, y1 - 8, outline=orn, width=1.2, tags=tags)
+            self.canvas.create_rectangle(x0 + 13, y0 + 13, x1 - 13, y1 - 13, outline=orn, width=0.7, tags=tags)
+            conf_cols = [orn, acc, theme.get("male_bar", acc), theme.get("female_bar", acc)]
+            zone = min(w, h) * 0.16
+            for _i in range(90):
+                fx = rnd.uniform(x0 + 16, x1 - 16)
+                fy = rnd.uniform(y0 + 16, y1 - 16)
+                edge_dist = min(fx - x0, x1 - fx, fy - y0, y1 - fy)
+                if edge_dist > zone and rnd.random() < 0.8:
+                    continue
+                cw = rnd.uniform(3.0, 6.5)
+                ch = rnd.uniform(1.5, 3.0)
+                col = conf_cols[rnd.randrange(len(conf_cols))]
+                self.canvas.create_oval(fx - cw, fy - ch, fx + cw, fy + ch, fill=col, outline="", tags=tags)
+            for sx, sy in (
+                (x0 + 24, y0 + 24),
+                (x1 - 24, y0 + 24),
+                (x0 + 24, y1 - 24),
+                (x1 - 24, y1 - 24),
+            ):
+                sz = 8
+                self.canvas.create_line(sx - sz, sy, sx + sz, sy, fill=acc, width=1.5, tags=tags)
+                self.canvas.create_line(sx, sy - sz, sx, sy + sz, fill=acc, width=1.5, tags=tags)
+                self.canvas.create_oval(sx - 2, sy - 2, sx + 2, sy + 2, fill=acc, outline="", tags=tags)
         else:  # minimal
             for cx, cy, dx, dy in (
                 (x0 + 12, y0 + 12, 1, 1),
@@ -3859,6 +3942,11 @@ class StammbaumApp(tk.Tk):
         style = getattr(edge, "style", "solid") or "solid"
         color = self._edge_color(edge, theme)
         lw = 1.9
+        halo = str(self.bg_color.get() or theme["bg"])
+        self.canvas.create_line(
+            x1, y1, cx1, cy1, cx2, cy2, x2, y2,
+            fill=halo, width=lw + 3.4, smooth=True, splinesteps=24, tags=("tree",),
+        )
         kwargs: dict = {
             "fill": color,
             "width": lw,
@@ -3874,7 +3962,7 @@ class StammbaumApp(tk.Tk):
         if getattr(edge, "label", ""):
             mx = (x1 + x2) / 2.0
             my = (y1 + y2) / 2.0
-            self._draw_edge_pill(mx, my, edge.label, color, theme["subtext"], (UI_FONT, 7), theme)
+            self._pending_pills.append((mx, my, edge.label, color, theme["subtext"], (UI_FONT, 7)))
 
     def _draw_edge_pill(
         self,
@@ -3907,8 +3995,15 @@ class StammbaumApp(tk.Tk):
     def redraw(self, apply_first: bool = True) -> None:
         if apply_first:
             self.apply_editor_safely()
+        if self._anim_after_id is not None:
+            try:
+                self.after_cancel(self._anim_after_id)
+            except Exception:
+                pass
+            self._anim_after_id = None
         self.canvas.delete("all")
         self._photo_refs.clear()
+        self._pending_pills = []
         self.canvas.configure(bg=self.bg_color.get())
         theme = get_theme(self.theme_name.get())
         self._draw_legend(theme)
@@ -3969,15 +4064,61 @@ class StammbaumApp(tk.Tk):
         for n in self._layout.nodes:
             self._draw_person(sub, n, theme)
 
-        # Aktuellen Zoom anwenden
-        if abs(self.scale - 1.0) > 1e-4:
-            self.canvas.scale("tree", 0, 0, self.scale, self.scale)
+        # 3. Edge-Labels (Hochzeitsdatum, Zwillinge, Adoption ...) immer obendrauf,
+        #    damit sie weder von Linien noch von Karten verdeckt werden
+        for mx, my, label, pill_outline, txt_fill, font_spec in self._pending_pills:
+            self._draw_edge_pill(mx, my, label, pill_outline, txt_fill, font_spec, theme)
+
+        # Aktuellen Zoom anwenden (ggf. mit Einblend-Animation)
+        animate = bool(self.animations_var.get())
+        base_scale = self.scale * (0.86 if animate else 1.0)
+        if abs(base_scale - 1.0) > 1e-4:
+            self.canvas.scale("tree", 0, 0, base_scale, base_scale)
+        self._applied_tree_scale = base_scale
+        if animate:
+            self._animate_tree_in()
 
         bbox = self.canvas.bbox("tree")
         if bbox:
             pad = 80
             self.canvas.configure(scrollregion=(bbox[0] - pad, bbox[1] - pad, bbox[2] + pad, bbox[3] + pad))
         self.set_status(f"{len(self._layout.nodes)} {i18n.tr('persons_in_view')}")
+
+    def _animate_tree_in(self) -> None:
+        """Sanfte Einblend-Animation: Der Baum waechst elastisch auf den Ziel-Zoom an."""
+        try:
+            if not self.canvas.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        bbox = self.canvas.bbox("tree")
+        if not bbox:
+            return
+        cx = (bbox[0] + bbox[2]) / 2.0
+        cy = (bbox[1] + bbox[3]) / 2.0
+        steps = 9
+
+        def step(i: int) -> None:
+            try:
+                if not self.canvas.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            t = (i + 1) / steps
+            ease = 1.0 - (1.0 - t) ** 2
+            target = self.scale * (0.86 + 0.14 * ease)
+            cur = self._applied_tree_scale
+            if abs(cur) > 1e-6 and abs(target - cur) > 1e-6:
+                f = target / cur
+                self.canvas.scale("tree", cx, cy, f, f)
+                self._applied_tree_scale = target
+            if i + 1 < steps:
+                self._anim_after_id = self.after(26, lambda: step(i + 1))
+            else:
+                self._anim_after_id = None
+                self.canvas.configure(scrollregion=self.canvas.bbox("tree") or (0, 0, 1, 1))
+
+        self._anim_after_id = self.after(26, lambda: step(0))
 
     def _edge_color(self, edge, theme: dict) -> str:
         if edge.kind == "couple":
@@ -3995,6 +4136,7 @@ class StammbaumApp(tk.Tk):
         lw = 2.4 if e.kind == "couple" else (2.0 if e.kind == "twin" else 1.8)
         dx = e.x2 - e.x1
         dy = e.y2 - e.y1
+        halo = str(self.bg_color.get() or theme["bg"])
 
         if style == "double":
             length = math.hypot(dx, dy)
@@ -4003,20 +4145,30 @@ class StammbaumApp(tk.Tk):
                 nx = -dy / length * off
                 ny = dx / length * off
                 sub_lw = max(1.2, lw * 0.65)
-                self.canvas.create_line(
-                    e.x1 + nx, e.y1 + ny, e.x2 + nx, e.y2 + ny,
-                    fill=color, width=sub_lw, tags=("tree",),
-                )
-                self.canvas.create_line(
-                    e.x1 - nx, e.y1 - ny, e.x2 - nx, e.y2 - ny,
-                    fill=color, width=sub_lw, tags=("tree",),
-                )
+                for sgn in (1.0, -1.0):
+                    self.canvas.create_line(
+                        e.x1 + nx * sgn, e.y1 + ny * sgn, e.x2 + nx * sgn, e.y2 + ny * sgn,
+                        fill=halo, width=sub_lw + 3.0, tags=("tree",),
+                    )
+                for sgn in (1.0, -1.0):
+                    self.canvas.create_line(
+                        e.x1 + nx * sgn, e.y1 + ny * sgn, e.x2 + nx * sgn, e.y2 + ny * sgn,
+                        fill=color, width=sub_lw, tags=("tree",),
+                    )
             else:
+                self.canvas.create_line(e.x1, e.y1, e.x2, e.y2, fill=halo, width=lw + 3.0, tags=("tree",))
                 self.canvas.create_line(e.x1, e.y1, e.x2, e.y2, fill=color, width=lw, tags=("tree",))
         elif curved and e.kind != "couple" and abs(dx) > 4.0 and abs(dy) > 4.0:
             kwargs: dict = {
                 "fill": color,
                 "width": lw,
+                "smooth": True,
+                "splinesteps": 20,
+                "tags": ("tree",),
+            }
+            halo_kwargs: dict = {
+                "fill": halo,
+                "width": lw + 3.2,
                 "smooth": True,
                 "splinesteps": 20,
                 "tags": ("tree",),
@@ -4027,9 +4179,11 @@ class StammbaumApp(tk.Tk):
                 kwargs["dash"] = (2, 3)
             if abs(dy) >= abs(dx):
                 my = (e.y1 + e.y2) / 2.0
+                self.canvas.create_line(e.x1, e.y1, e.x1, my, e.x2, my, e.x2, e.y2, **halo_kwargs)
                 self.canvas.create_line(e.x1, e.y1, e.x1, my, e.x2, my, e.x2, e.y2, **kwargs)
             else:
                 mx = (e.x1 + e.x2) / 2.0
+                self.canvas.create_line(e.x1, e.y1, mx, e.y1, mx, e.y2, e.x2, e.y2, **halo_kwargs)
                 self.canvas.create_line(e.x1, e.y1, mx, e.y1, mx, e.y2, e.x2, e.y2, **kwargs)
         else:
             kwargs = {"fill": color, "width": lw, "tags": ("tree",)}
@@ -4037,6 +4191,7 @@ class StammbaumApp(tk.Tk):
                 kwargs["dash"] = (6, 4)
             elif style == "dotted":
                 kwargs["dash"] = (2, 3)
+            self.canvas.create_line(e.x1, e.y1, e.x2, e.y2, fill=halo, width=lw + 3.2, tags=("tree",))
             self.canvas.create_line(e.x1, e.y1, e.x2, e.y2, **kwargs)
 
         if e.label:
@@ -4052,7 +4207,7 @@ class StammbaumApp(tk.Tk):
                 txt_fill = color if e.kind == "couple" else theme["subtext"]
                 font_spec = (UI_FONT, 8, "bold") if e.kind == "couple" else (UI_FONT, 7)
 
-            self._draw_edge_pill(mx, my, e.label, pill_outline, txt_fill, font_spec, theme)
+            self._pending_pills.append((mx, my, e.label, pill_outline, txt_fill, font_spec))
 
     def _draw_legend(self, theme: dict) -> None:
         if not hasattr(self, "legend_canvas") or not self.legend_canvas.winfo_exists():

@@ -15,6 +15,7 @@ import inspect
 import io
 import math
 import os
+import random
 import zlib
 from html import escape as html_escape
 from pathlib import Path
@@ -802,6 +803,42 @@ def _draw_page_artwork_pdf(
                 pdf.circle(px, py, 2.0 * s, fill=gold)
         return
 
+    if art == "festlich":
+        # Festliches Konfetti- & Funkeln-Dekor (deterministisch aus dem Monogramm geseeded)
+        rnd = random.Random(zlib.crc32(monogram.encode("utf-8")) if monogram else 7)
+        pdf.rounded_rect(ins, ins, pw - 2 * ins, ph - 2 * ins, 12 * s, stroke=soft_3, lw=1.0)
+        pdf.rounded_rect(ins + 4, ins + 4, pw - 2 * (ins + 4), ph - 2 * (ins + 4), 14 * s, stroke=soft_1, lw=0.6)
+        confetti_cols = [
+            soft_2,
+            tint_m,
+            tint_f,
+            _blend_hex(page_bg, ornament, 0.42),
+            _blend_hex(page_bg, theme["accent"], 0.32),
+        ]
+        edge_zone = min(pw, ph) * 0.16
+        n = int(30 + min(pw, ph) / 34.0)
+        for _i in range(n):
+            fx = rnd.uniform(ins + 8 * s, pw - ins - 8 * s)
+            fy = rnd.uniform(ins + 8 * s, ph - ins - 8 * s)
+            edge_dist = min(fx - ins, pw - ins - fx, fy - ins, ph - ins - fy)
+            if edge_dist > edge_zone and rnd.random() < 0.78:
+                continue
+            cw = rnd.uniform(3.4, 7.5) * s
+            ch = rnd.uniform(1.6, 3.4) * s
+            col = confetti_cols[rnd.randrange(len(confetti_cols))]
+            pdf.ellipse(fx, fy, cw, ch, fill=col, angle=rnd.uniform(0.0, 180.0))
+        for (sx, sy) in (
+            (ins + 22 * s, ins + 22 * s),
+            (pw - ins - 22 * s, ins + 22 * s),
+            (ins + 22 * s, ph - ins - 22 * s),
+            (pw - ins - 22 * s, ph - ins - 22 * s),
+        ):
+            _draw_starburst_pdf(pdf, sx, sy, 8.5 * s, theme["accent"], soft_2)
+        for fx in (pw * 0.25, pw * 0.75):
+            pdf.circle(fx, ins + 7 * s, 2.0 * s, fill=soft_2)
+            pdf.circle(fx, ph - ins - 7 * s, 2.0 * s, fill=soft_2)
+        return
+
     if art == "minimal":
         pdf.rect(ins, ins, pw - 2 * ins, ph - 2 * ins, stroke=soft_3, lw=0.8)
         pdf.rect(ins, ph - ins - 4.0, pw - 2 * ins, 4.0, fill=ornament)
@@ -936,6 +973,53 @@ def _draw_page_artwork_svg(
             out.append(f'    <line x1="{sx - r:.1f}" y1="{sy:.1f}" x2="{sx + r:.1f}" y2="{sy:.1f}" stroke="{gold}" stroke-width="1.0" />')
             out.append(f'    <line x1="{sx:.1f}" y1="{sy - r:.1f}" x2="{sx:.1f}" y2="{sy + r:.1f}" stroke="{gold}" stroke-width="1.0" />')
             out.append(f'    <circle cx="{sx:.1f}" cy="{sy:.1f}" r="2.0" fill="{gold}" />')
+    elif art == "festlich":
+        rnd = random.Random(zlib.crc32(monogram.encode("utf-8")) if monogram else 7)
+        out.append(
+            f'    <rect x="{ins:.1f}" y="{ins:.1f}" width="{w - 2 * ins:.1f}" height="{h - 2 * ins:.1f}" '
+            f'rx="{12 * s:.1f}" fill="none" stroke="{soft_3}" stroke-width="1.1" />'
+        )
+        out.append(
+            f'    <rect x="{ins + 4:.1f}" y="{ins + 4:.1f}" width="{w - 2 * (ins + 4):.1f}" height="{h - 2 * (ins + 4):.1f}" '
+            f'rx="{14 * s:.1f}" fill="none" stroke="{soft_1}" stroke-width="0.7" />'
+        )
+        confetti_cols = [
+            soft_2,
+            tint_m,
+            tint_f,
+            _blend_hex(fill_bg, ornament, 0.42),
+            _blend_hex(fill_bg, theme["accent"], 0.32),
+        ]
+        edge_zone = min(w, h) * 0.16
+        n = int(30 + min(w, h) / 34.0)
+        for _i in range(n):
+            fx = rnd.uniform(ins + 8 * s, w - ins - 8 * s)
+            fy = rnd.uniform(ins + 8 * s, h - ins - 8 * s)
+            edge_dist = min(fx - ins, w - ins - fx, fy - ins, h - ins - fy)
+            if edge_dist > edge_zone and rnd.random() < 0.78:
+                continue
+            cw = rnd.uniform(3.4, 7.5) * s
+            ch = rnd.uniform(1.6, 3.4) * s
+            col = confetti_cols[rnd.randrange(len(confetti_cols))]
+            ang = rnd.uniform(0.0, 180.0)
+            out.append(
+                f'    <ellipse cx="{fx:.1f}" cy="{fy:.1f}" rx="{cw:.1f}" ry="{ch:.1f}" fill="{col}" '
+                f'transform="rotate({ang:.0f} {fx:.1f} {fy:.1f})" />'
+            )
+        for (sx, sy) in (
+            (ins + 22 * s, ins + 22 * s),
+            (w - ins - 22 * s, ins + 22 * s),
+            (ins + 22 * s, h - ins - 22 * s),
+            (w - ins - 22 * s, h - ins - 22 * s),
+        ):
+            r = 8.5 * s
+            out.append(f'    <circle cx="{sx:.1f}" cy="{sy:.1f}" r="{r * 0.55:.1f}" fill="{soft_2}" />')
+            out.append(f'    <line x1="{sx - r:.1f}" y1="{sy:.1f}" x2="{sx + r:.1f}" y2="{sy:.1f}" stroke="{theme["accent"]}" stroke-width="1.1" stroke-linecap="round" />')
+            out.append(f'    <line x1="{sx:.1f}" y1="{sy - r:.1f}" x2="{sx:.1f}" y2="{sy + r:.1f}" stroke="{theme["accent"]}" stroke-width="1.1" stroke-linecap="round" />')
+            out.append(f'    <circle cx="{sx:.1f}" cy="{sy:.1f}" r="2.0" fill="{theme["accent"]}" />')
+        for fx in (w * 0.25, w * 0.75):
+            out.append(f'    <circle cx="{fx:.1f}" cy="{ins + 7 * s:.1f}" r="{2.0 * s:.1f}" fill="{soft_2}" />')
+            out.append(f'    <circle cx="{fx:.1f}" cy="{h - ins - 7 * s:.1f}" r="{2.0 * s:.1f}" fill="{soft_2}" />')
     elif art == "minimal":
         out.append(f'    <rect x="{ins:.1f}" y="{ins:.1f}" width="{w - 2 * ins:.1f}" height="{h - 2 * ins:.1f}" fill="none" stroke="{soft_3}" stroke-width="0.9" />')
         out.append(f'    <rect x="{ins:.1f}" y="{ins:.1f}" width="{w - 2 * ins:.1f}" height="4" fill="{ornament}" />')
@@ -1298,6 +1382,8 @@ def _draw_layout(
     eff_conn = _effective_connector_style(theme, connector_style)
 
     # 1. Verbindungslinien (organische Bézier-Kurven oder orthogonal)
+    halo_col = theme["bg"]
+    badges: list[tuple[float, float, str, str, bool]] = []
     consumed_edges: set[int] = set()
     if eff_conn == "curved" and layout.edges:
         curved_groups, consumed_edges = _group_curved_bus_edges(layout.edges)
@@ -1308,9 +1394,10 @@ def _draw_layout(
             edge_col = _edge_color(src_edge, theme)
             edge_style = getattr(src_edge, "style", "solid") or "solid"
             lw = max(0.7, 1.3 * scale)
+            pdf.cubic_curve(x1, y1, x1, my, x2, my, x2, y2, halo_col, lw + 2.6, style="solid")
             pdf.cubic_curve(x1, y1, x1, my, x2, my, x2, y2, edge_col, lw, style=edge_style)
             if src_edge.label:
-                _draw_edge_badge_pdf(pdf, (x1 + x2) / 2.0, my, src_edge.label, edge_col, theme, scale, bold=False)
+                badges.append(((x1 + x2) / 2.0, my, src_edge.label, edge_col, False))
 
     for idx, e in enumerate(layout.edges):
         if idx in consumed_edges:
@@ -1329,20 +1416,22 @@ def _draw_layout(
         is_diagonal = abs(x2 - x1) > 1.0 and abs(y2 - y1) > 1.0
         if eff_conn == "curved" and is_diagonal and e.kind != "couple":
             my = (y1 + y2) / 2.0
+            pdf.cubic_curve(x1, y1, x1, my, x2, my, x2, y2, halo_col, max(0.65, lw) + 2.6, style="solid")
             pdf.cubic_curve(x1, y1, x1, my, x2, my, x2, y2, edge_col, max(0.65, lw), style=edge_style)
         else:
+            pdf.line(x1, y1, x2, y2, halo_col, max(0.65, lw) + 2.6, style="solid")
             pdf.line(x1, y1, x2, y2, edge_col, max(0.65, lw), style=edge_style)
 
         if e.label:
             mx = (x1 + x2) / 2.0
             if e.kind == "couple":
                 py = (y1 + y2) / 2.0 + max(8.0, 10.5 * scale)
-                _draw_edge_badge_pdf(pdf, mx, py, e.label, edge_col, theme, scale, bold=True)
+                badges.append((mx, py, e.label, edge_col, True))
             elif e.kind == "twin":
-                _draw_edge_badge_pdf(pdf, x1, y1, e.label, edge_col, theme, scale, bold=True)
+                badges.append((x1, y1, e.label, edge_col, True))
             else:
                 my = (y1 + y2) / 2.0
-                _draw_edge_badge_pdf(pdf, mx, my, e.label, edge_col, theme, scale, bold=False)
+                badges.append((mx, my, e.label, edge_col, False))
 
     # 2. Personen-Karten
     for n in layout.nodes:
@@ -1444,6 +1533,11 @@ def _draw_layout(
             pdf.rounded_rect(rx, ry, ref_w, ref_h, ref_h / 2.0, fill=badge_bg, stroke=theme["box_fill"], lw=max(0.4, 0.6 * scale))
             pdf.text_centered(rx + ref_w / 2.0, ry + ref_h * 0.24, safe_ref, ref_fs, badge_fg, bold=True, max_width=ref_w - 3.0 * scale)
 
+    # 3. Edge-Badges (Hochzeitsdatum, Zwillinge, Adoption ...) immer obendrauf,
+    #    damit sie nie von Karten verdeckt werden
+    for bx, by, lbl, col, bold in badges:
+        _draw_edge_badge_pdf(pdf, bx, by, lbl, col, theme, scale, bold=bold)
+
 
 # ---------------------------------------------------------------------------
 # Seiten-Rendering & Intelligente Mehrseiten-Modi
@@ -1542,7 +1636,7 @@ def render_tree_to_pdf(
     mode: str = "fit",
     theme_name: str = "Klassisch",
     margin: float = 30.0,
-    title: str = "Gideon's Stammbaum",
+    title: str = "Familienstammbaum",
     bg_color: str | None = None,
     landscape: bool = False,
     artwork: str | None = None,
@@ -1750,7 +1844,7 @@ def export_view(
     """Exportiert eine Ansicht als PDF in 4 Modi: fit, smart_branches, generations, tile."""
     sub, layout = _resolve_view_and_tree(tree, view, focus_id, layout_style=layout_style)
     size = custom_size if custom_size else PAGE_SIZES.get(page_label, (595.0, 842.0))
-    title = custom_title or "Gideon's Stammbaum"
+    title = custom_title or "Familienstammbaum"
     if not custom_title and focus_id and view != "all":
         p = tree.get_person(focus_id)
         if p:
@@ -1964,7 +2058,7 @@ def export_svg(
     legend_h = 38.0
     w = max(layout.width, 520.0)
     h = max(layout.height + header_h + legend_h, 300.0)
-    title = custom_title or "Gideon's Stammbaum"
+    title = custom_title or "Familienstammbaum"
     if not custom_title and focus_id and view != "all":
         p = tree.get_person(focus_id)
         if p:
@@ -2004,7 +2098,8 @@ def export_svg(
         )
     lines.append(f'  <g transform="translate(0, {header_h:.0f})">')
 
-    # Verbindungslinien (Kurven oder orthogonal)
+    # Verbindungslinien (Kurven oder orthogonal) mit hellem Halo, damit sie klar erkennbar sind
+    badge_lines: list[str] = []
     consumed_edges: set[int] = set()
     if eff_conn == "curved" and layout.edges:
         curved_groups, consumed_edges = _group_curved_bus_edges(layout.edges)
@@ -2012,9 +2107,10 @@ def export_svg(
             my = (sy + ey) / 2.0
             edge_col = _edge_color(src_edge, theme)
             edge_style = getattr(src_edge, "style", "solid") or "solid"
+            lines.extend(_svg_cubic_elements(sx, sy, sx, my, ex, my, ex, ey, fill_bg, 1.6 + 3.0, style="solid"))
             lines.extend(_svg_cubic_elements(sx, sy, sx, my, ex, my, ex, ey, edge_col, 1.6, style=edge_style))
             if src_edge.label:
-                lines.extend(_svg_edge_badge((sx + ex) / 2.0, my, src_edge.label, edge_col, theme, bold=False))
+                badge_lines.extend(_svg_edge_badge((sx + ex) / 2.0, my, src_edge.label, edge_col, theme, bold=False))
 
     for idx, e in enumerate(layout.edges):
         if idx in consumed_edges:
@@ -2030,20 +2126,22 @@ def export_svg(
         is_diagonal = abs(e.x2 - e.x1) > 1.0 and abs(e.y2 - e.y1) > 1.0
         if eff_conn == "curved" and is_diagonal and e.kind != "couple":
             my = (e.y1 + e.y2) / 2.0
+            lines.extend(_svg_cubic_elements(e.x1, e.y1, e.x1, my, e.x2, my, e.x2, e.y2, fill_bg, sw + 3.0, style="solid"))
             lines.extend(_svg_cubic_elements(e.x1, e.y1, e.x1, my, e.x2, my, e.x2, e.y2, edge_col, sw, style=edge_style))
         else:
+            lines.extend(_svg_line_elements(e.x1, e.y1, e.x2, e.y2, fill_bg, sw + 3.0, style="solid"))
             lines.extend(_svg_line_elements(e.x1, e.y1, e.x2, e.y2, edge_col, sw, style=edge_style))
 
         if e.label:
             mx = (e.x1 + e.x2) / 2.0
             if e.kind == "couple":
                 my = (e.y1 + e.y2) / 2.0 - 13.0
-                lines.extend(_svg_edge_badge(mx, my, e.label, edge_col, theme, bold=True))
+                badge_lines.extend(_svg_edge_badge(mx, my, e.label, edge_col, theme, bold=True))
             elif e.kind == "twin":
-                lines.extend(_svg_edge_badge(e.x1, e.y1, e.label, edge_col, theme, bold=True))
+                badge_lines.extend(_svg_edge_badge(e.x1, e.y1, e.label, edge_col, theme, bold=True))
             else:
                 my = (e.y1 + e.y2) / 2.0
-                lines.extend(_svg_edge_badge(mx, my, e.label, edge_col, theme, bold=False))
+                badge_lines.extend(_svg_edge_badge(mx, my, e.label, edge_col, theme, bold=False))
 
     # Personen-Karten
     for n in layout.nodes:
@@ -2176,6 +2274,8 @@ def export_svg(
                 f'font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="8.5" font-weight="bold" fill="{badge_fg}">{html_escape(str(page_ref))}</text>'
             )
 
+    # Edge-Badges (Hochzeitsdatum, Zwillinge, ...) erst nach den Karten -> immer sichtbar
+    lines.extend(badge_lines)
     lines.append("  </g>")
     lines.extend(_svg_legend(h - legend_h + 6.0, w, theme))
     lines.append("</svg>")

@@ -896,7 +896,7 @@ def export_birthdays_ics(
     lines: list[str] = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
-        "PRODID:-//Gideon's Stammbaum//Geburtstagskalender//DE",
+        "PRODID:-//Familienstammbaum//Geburtstagskalender//DE",
         "CALSCALE:GREGORIAN",
         "METHOD:PUBLISH",
         "X-WR-CALNAME:Geburtstagskalender",
@@ -1307,7 +1307,7 @@ def export_birthday_calendar_html(
 <body>
   <main class="wall-calendar">
     <header class="cal-header">
-      <div class="cal-kicker">Gideon&rsquo;s Stammbaum &middot; Jahres-Wandkalender</div>
+      <div class="cal-kicker">Jahres-Wandkalender</div>
       <h1>{html.escape(title)}</h1>
       <div class="cal-sub">{html.escape(subtitle)}</div>
     </header>
@@ -1315,7 +1315,7 @@ def export_birthday_calendar_html(
       {"".join(month_cards_html)}
     </div>
     <footer class="cal-footer">
-      Erstellt mit Gideon&rsquo;s Stammbaum am {today.strftime("%d.%m.%Y")} &middot; Theme: {html.escape(theme_name)}
+      Erstellt am {today.strftime("%d.%m.%Y")} &middot; Theme: {html.escape(theme_name)}
     </footer>
   </main>
 </body>
