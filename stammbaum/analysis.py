@@ -29,6 +29,8 @@ GERMAN_MONTHS: list[str] = [
     "Dezember",
 ]
 
+GERMAN_WEEKDAYS_SHORT: list[str] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+
 ANNIVERSARY_NAMES: dict[int, str] = {
     1: "Papierhochzeit",
     5: "Holzhochzeit",
@@ -50,6 +52,28 @@ _SEVERITY_ORDER = {"error": 0, "warning": 1, "info": 2}
 # ---------------------------------------------------------------------------
 # Datums-Hilfsfunktionen
 # ---------------------------------------------------------------------------
+
+def _validate_reference_year(reference_year: int | None) -> int | None:
+    if reference_year is None:
+        return None
+    if isinstance(reference_year, bool):
+        raise ValueError("Ungültiges Kalenderjahr (1–9999 erwartet).")
+    try:
+        year = int(reference_year)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Ungültiges Kalenderjahr (1–9999 erwartet).") from exc
+    if not (1 <= year <= 9999):
+        raise ValueError("Ungültiges Kalenderjahr (1–9999 erwartet).")
+    return year
+
+
+def _weekday_short(year: int, month: int, day: int) -> str:
+    try:
+        d = date(year, month, day)
+        return GERMAN_WEEKDAYS_SHORT[d.weekday()]
+    except ValueError:
+        return ""
+
 
 def _parse_date_parts(date_text: str) -> tuple[int | None, int | None, int | None]:
     """Extrahiert (Jahr, Monat, Tag) aus einem Freitext-Datum."""
@@ -885,12 +909,20 @@ def export_birthdays_ics(
     path: str | Path,
     include_deceased: bool = False,
     include_anniversaries: bool = True,
+    reference_year: int | None = None,
 ) -> Path:
     """Exportiert Geburtstage (und optional Hochzeitstage) als RFC-5545-iCalendar (.ics)."""
+    target_year = _validate_reference_year(reference_year)
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     today = date.today()
+    effective_year = target_year if target_year is not None else today.year
+    cal_name = (
+        f"Geburtstagskalender {target_year}"
+        if target_year is not None
+        else "Geburtstagskalender"
+    )
     dtstamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
     lines: list[str] = [
@@ -899,13 +931,22 @@ def export_birthdays_ics(
         "PRODID:-//Familienstammbaum//Geburtstagskalender//DE",
         "CALSCALE:GREGORIAN",
         "METHOD:PUBLISH",
-        "X-WR-CALNAME:Geburtstagskalender",
+        f"X-WR-CALNAME:{cal_name}",
     ]
 
-    months = monthly_birthday_list(tree, include_deceased=include_deceased, reference_year=today.year)
+    months = monthly_birthday_list(
+        tree, include_deceased=include_deceased, reference_year=effective_year
+    )
     for m_block in months:
         for entry in m_block["entries"]:
-            start_year = entry["birth_year"] if entry["birth_year"] is not None and entry["birth_year"] >= 1 else today.year
+            if target_year is not None:
+                start_year = target_year
+            else:
+                start_year = (
+                    entry["birth_year"]
+                    if entry["birth_year"] is not None and entry["birth_year"] >= 1
+                    else today.year
+                )
             start_dt = _safe_date(start_year, entry["month"], entry["day"])
             if start_dt is None:
                 continue
@@ -915,6 +956,8 @@ def export_birthdays_ics(
             desc_parts = [f"* {entry['birth_date']}"]
             if entry["deceased"]:
                 desc_parts.append(f"† {entry['death_date']}")
+            elif target_year is not None and entry["age"] is not None:
+                desc_parts.append(f"{entry['age']} Jahre ({target_year})")
             description = " · ".join(desc_parts)
 
             lines.extend([
@@ -933,15 +976,18 @@ def export_birthdays_ics(
 
     if include_anniversaries:
         anniv_by_month = _collect_monthly_anniversaries(
-            tree, include_deceased=include_deceased, reference_year=today.year
+            tree, include_deceased=include_deceased, reference_year=effective_year
         )
         for m in range(1, 13):
             for anniv in anniv_by_month[m]:
-                start_year = (
-                    anniv["marriage_year"]
-                    if anniv["marriage_year"] is not None and anniv["marriage_year"] >= 1
-                    else today.year
-                )
+                if target_year is not None:
+                    start_year = target_year
+                else:
+                    start_year = (
+                        anniv["marriage_year"]
+                        if anniv["marriage_year"] is not None and anniv["marriage_year"] >= 1
+                        else today.year
+                    )
                 start_dt = _safe_date(start_year, anniv["month"], anniv["day"])
                 if start_dt is None:
                     continue
@@ -951,6 +997,9 @@ def export_birthdays_ics(
                 desc = f"oo {anniv['marriage_date']}"
                 if anniv["marriage_place"]:
                     desc += f" in {anniv['marriage_place']}"
+                if target_year is not None and anniv["years"] is not None:
+                    anniv_label = anniv["anniversary_name"] or prefix
+                    desc += f" · {anniv['years']}. {anniv_label} ({target_year})"
 
                 lines.extend([
                     "BEGIN:VEVENT",
@@ -1099,8 +1148,10 @@ def export_birthday_calendar_html(
     include_deceased: bool = False,
     include_anniversaries: bool = True,
     title: str = "Geburtstagskalender",
+    reference_year: int | None = None,
 ) -> Path:
     """Erzeugt einen druckfertigen HTML-Jahres-Wandkalender (3×4-Raster Jan–Dez) im gewählten Theme."""
+    target_year = _validate_reference_year(reference_year)
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1114,7 +1165,8 @@ def export_birthday_calendar_html(
     corner_svg = _cal_corner_svg(artwork, accent, ornament)
 
     today = date.today()
-    ref_year = today.year
+    ref_year = target_year if target_year is not None else today.year
+    page_title = title if str(ref_year) in title else f"{title} {ref_year}"
     months = monthly_birthday_list(tree, include_deceased=include_deceased, reference_year=ref_year)
     anniv_by_month = (
         _collect_monthly_anniversaries(tree, include_deceased=include_deceased, reference_year=ref_year)
@@ -1149,6 +1201,8 @@ def export_birthday_calendar_html(
         combined: list[tuple[int, int, str, str]] = []
         for entry in m_block["entries"]:
             day_str = f"{entry['day']:02d}."
+            wd = _weekday_short(ref_year, m, entry["day"])
+            wd_html = f'<span class="cal-wd">{html.escape(wd)}</span>' if wd else ""
             person = tree.get_person(entry["person_id"])
             initials = _cal_person_initials(person, entry["name"])
             if person is not None and person.gender == "m":
@@ -1171,7 +1225,7 @@ def export_birthday_calendar_html(
 
             item_html = (
                 f'<li class="{row_cls}">'
-                f'<span class="cal-day">{day_str}</span>'
+                f'<span class="cal-day"><span class="cal-day-num">{day_str}</span>{wd_html}</span>'
                 f'<span class="cal-avatar" style="background:{av_bg};border-color:{av_ring};color:{av_ring};" '
                 f'aria-hidden="true">{html.escape(initials)}</span>'
                 f'<span class="cal-main">'
@@ -1185,6 +1239,8 @@ def export_birthday_calendar_html(
 
         for anniv in anniv_by_month[m]:
             day_str = f"{anniv['day']:02d}."
+            wd = _weekday_short(ref_year, m, anniv["day"])
+            wd_html = f'<span class="cal-wd">{html.escape(wd)}</span>' if wd else ""
             meta_parts: list[str] = []
             if anniv["marriage_year"] is not None:
                 meta_parts.append(f"seit {anniv['marriage_year']}")
@@ -1197,7 +1253,7 @@ def export_birthday_calendar_html(
             crest_char = "∞" if anniv["relation_type"] == "partnership" else "♥"
             item_html = (
                 f'<li class="cal-item is-anniversary">'
-                f'<span class="cal-day">{day_str}</span>'
+                f'<span class="cal-day"><span class="cal-day-num">{day_str}</span>{wd_html}</span>'
                 f'<span class="cal-avatar cal-avatar-anniv" aria-hidden="true">{crest_char}</span>'
                 f'<span class="cal-main">'
                 f'<span class="cal-name"><span class="cal-icon" aria-hidden="true">💍</span> '
@@ -1281,7 +1337,7 @@ def export_birthday_calendar_html(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{html.escape(title)}</title>
+  <title>{html.escape(page_title)}</title>
   <style>
     :root {{
       --bg: {theme["bg"]};
@@ -1487,7 +1543,7 @@ def export_birthday_calendar_html(
 
     .cal-item {{
       display: grid;
-      grid-template-columns: 38px 26px 1fr;
+      grid-template-columns: 44px 26px 1fr;
       gap: 7px;
       align-items: center;
       padding: 6px 0;
@@ -1507,9 +1563,21 @@ def export_birthday_calendar_html(
       background: var(--s-pill);
       border: 1px solid var(--s-pill-border);
       border-radius: var(--pill-radius);
-      padding: 2px 6px;
+      padding: 2px 5px;
       text-align: center;
       font-variant-numeric: tabular-nums;
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      line-height: 1.08;
+    }}
+
+    .cal-wd {{
+      font-size: 0.62rem;
+      font-weight: 600;
+      opacity: 0.82;
+      letter-spacing: 0.02em;
     }}
 
     .cal-avatar {{
@@ -1656,7 +1724,7 @@ def export_birthday_calendar_html(
         margin: -2px -3px 6px;
       }}
       .cal-item {{
-        grid-template-columns: 34px 22px 1fr;
+        grid-template-columns: 38px 22px 1fr;
         gap: 5px;
         padding: 3px 0;
         font-size: 8.2pt;
@@ -1669,6 +1737,9 @@ def export_birthday_calendar_html(
       .cal-day {{
         font-size: 0.72rem;
         padding: 1px 4px;
+      }}
+      .cal-wd {{
+        font-size: 0.56rem;
       }}
       .cal-meta {{
         font-size: 0.7rem;
@@ -1683,8 +1754,8 @@ def export_birthday_calendar_html(
       <div class="cal-corner tr">{corner_svg}</div>
       <div class="cal-corner bl">{corner_svg}</div>
       <div class="cal-corner br">{corner_svg}</div>
-      <div class="cal-kicker">Jahres-Wandkalender</div>
-      <h1>{html.escape(title)}</h1>
+      <div class="cal-kicker">Jahres-Wandkalender {ref_year}</div>
+      <h1>{html.escape(page_title)}</h1>
       <div class="cal-sub">{html.escape(subtitle)}</div>
       <button type="button" class="no-print cal-print-btn" onclick="window.print()">&#x1F5A8; Kalender drucken</button>
     </header>

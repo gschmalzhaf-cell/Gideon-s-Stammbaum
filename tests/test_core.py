@@ -2527,7 +2527,117 @@ class TestV16CozyOverhaulAndBookMemories(unittest.TestCase):
                     self.assertNotIn(forbidden, cal_text)
 
 
+class TestV161CalendarYearSelection(unittest.TestCase):
+    def _build_calendar_tree(self) -> FamilyTree:
+        tree = FamilyTree()
+        p1 = tree.add_person(
+            Person(given_names="Lukas", surname="Sommer", gender="m", birth_date="15.03.1972")
+        )
+        p2 = tree.add_person(
+            Person(given_names="Elena", surname="Sommer", gender="f", birth_date="14.06.1975")
+        )
+        p_leap = tree.add_person(
+            Person(given_names="Schalt", surname="Kind", gender="d", birth_date="29.02.2000")
+        )
+        fam = tree.link_partners(p1.id, p2.id, relation_type="married")
+        fam.marriage_date = "14.06.2002"
+        tree.link_existing_child(fam.id, p_leap.id)
+        return tree
+
+    def test_html_calendar_custom_year_weekdays_and_leap_year(self):
+        tree = self._build_calendar_tree()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cal_2027 = tmp_path / "cal_2027.html"
+            export_birthday_calendar_html(
+                tree,
+                cal_2027,
+                theme_name="Bilderbuch",
+                include_deceased=False,
+                include_anniversaries=True,
+                title="Geburtstagskalender",
+                reference_year=2027,
+            )
+            html_2027 = cal_2027.read_text(encoding="utf-8")
+            self.assertIn("Jahr 2027", html_2027)
+            self.assertIn("Jahres-Wandkalender 2027", html_2027)
+            self.assertIn("Geburtstagskalender 2027", html_2027)
+            self.assertIn("(55 J.)", html_2027)  # 2027 - 1972
+            self.assertIn("25. Silberhochzeit", html_2027)  # 2027 - 2002
+            # 15.03.2027 ist Montag -> Mo
+            self.assertIn('<span class="cal-day-num">15.</span><span class="cal-wd">Mo</span>', html_2027)
+            # 29.02. im Nicht-Schaltjahr 2027 crasht nicht und rendert ohne Wochentag
+            self.assertIn('<span class="cal-day-num">29.</span>', html_2027)
+            for forbidden in _FORBIDDEN_BRANDING:
+                self.assertNotIn(forbidden, html_2027)
+
+            # Schaltjahr 2028: 29.02.2028 ist Dienstag -> Di
+            cal_2028 = tmp_path / "cal_2028.html"
+            export_birthday_calendar_html(
+                tree,
+                cal_2028,
+                theme_name="Kuschelig",
+                reference_year=2028,
+            )
+            html_2028 = cal_2028.read_text(encoding="utf-8")
+            self.assertIn("Jahr 2028", html_2028)
+            self.assertIn('<span class="cal-day-num">29.</span><span class="cal-wd">Di</span>', html_2028)
+
+            # Ungültige Jahre werden abgewiesen
+            for bad_year in (0, -5, 10000, True):
+                with self.assertRaises(ValueError):
+                    export_birthday_calendar_html(tree, tmp_path / "bad.html", reference_year=bad_year)
+
+    def test_ics_calendar_custom_year_and_legacy_default(self):
+        tree = self._build_calendar_tree()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ics_2027 = tmp_path / "bdays_2027.ics"
+            export_birthdays_ics(
+                tree,
+                ics_2027,
+                include_deceased=False,
+                include_anniversaries=True,
+                reference_year=2027,
+            )
+            raw = ics_2027.read_bytes()
+            self.assertIn(b"\r\n", raw)
+            self.assertNotIn(b"\n", raw.replace(b"\r\n", b""))
+            text_2027 = raw.decode("utf-8")
+            self.assertIn("X-WR-CALNAME:Geburtstagskalender 2027", text_2027)
+            self.assertIn("DTSTART;VALUE=DATE:20270315", text_2027)
+            self.assertIn("DTSTART;VALUE=DATE:20270614", text_2027)
+            self.assertIn("RRULE:FREQ=YEARLY", text_2027)
+            self.assertIn("55 Jahre (2027)", text_2027)
+            self.assertIn("25. Silberhochzeit (2027)", text_2027)
+            self.assertNotIn("Gideon's Stammbaum", text_2027)
+
+            # Legacy-Verhalten ohne reference_year bleibt erhalten
+            ics_legacy = tmp_path / "bdays_legacy.ics"
+            export_birthdays_ics(tree, ics_legacy, reference_year=None)
+            text_legacy = ics_legacy.read_bytes().decode("utf-8")
+            self.assertIn("X-WR-CALNAME:Geburtstagskalender\r\n", text_legacy)
+            self.assertIn("DTSTART;VALUE=DATE:19720315", text_legacy)
+
+            with self.assertRaises(ValueError):
+                export_birthdays_ics(tree, tmp_path / "bad.ics", reference_year=0)
+
+    def test_i18n_calendar_year_keys_parity(self):
+        self.assertEqual(set(STRINGS["de"].keys()), set(STRINGS["en"].keys()))
+        for key in (
+            "cal_year_label",
+            "cal_year_this",
+            "cal_year_next",
+            "cal_invalid_year",
+            "cal_upcoming_year_header",
+            "cal_yearly_count_year",
+        ):
+            self.assertIn(key, STRINGS["de"])
+            self.assertIn(key, STRINGS["en"])
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 

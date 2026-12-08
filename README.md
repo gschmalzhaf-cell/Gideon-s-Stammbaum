@@ -4,11 +4,16 @@ Windows-Desktop-Software zum einfachen Erfassen, Gestalten und Drucken des eigen
 
 ## Installation unter Windows (empfohlen)
 
-1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.6.0.exe`** herunterladen.
+1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.6.1.exe`** herunterladen.
 2. Doppelklicken und dem Installations-Assistenten folgen (keine Python-Installation und standardmäßig keine Administratorrechte nötig).
 3. Über das Startmenü oder die Desktop-Verknüpfung starten.
 
 Alternativ steht im Release auch eine **Portable-ZIP-Version** bereit (einfach entpacken und `GideonsStammbaum.exe` starten).
+
+## Neu in Version 1.6.1
+
+- **Frei wählbares Kalenderjahr (`🎂 Kalender`)**: Im Geburtstags- & Jubiläums-Kalender kann nun ein beliebiges Jahr eingegeben oder per Schnellwahl (*Dieses Jahr* / *Nächstes Jahr*) gewählt werden – ideal, um schon heute einen Familienkalender für nächstes Jahr zu erstellen.
+- **Jahresgenaue Wochentage, Alter & Jubiläen**: Sowohl die Kalender-Ansichten im Dialog als auch der **druckbare HTML-Wandkalender** (inkl. kurzem Wochentag `Mo`–`So` an jedem Datum) und der **`.ics`-Kalenderexport** berechnen Alter, Hochzeitsjubiläen und Startdatum exakt für das gewählte Kalenderjahr.
 
 ## Neu in Version 1.6.0
 

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release-Version (z. B. 1.6.0)"
+        description: "Release-Version (z. B. 1.6.1)"
         required: false
-        default: "1.6.0"
+        default: "1.6.1"
 
 permissions:
   contents: write
@@ -29,7 +29,7 @@ jobs:
             $version = $tag.TrimStart("v")
           } else {
             $version = "${{ inputs.version }}"
-            if (-not $version) { $version = "1.6.0" }
+            if (-not $version) { $version = "1.6.1" }
             $tag = "v$version"
           }
           echo "version=$version" >> $env:GITHUB_OUTPUT
@@ -109,6 +109,10 @@ jobs:
 
           ### Alternative: Portable Version
           - **``Gideons-Stammbaum-$ver-Windows-Portable.zip``** entpacken und ``GideonsStammbaum.exe`` direkt starten.
+
+          ### Neu in v1.6.1
+          - **Frei wählbares Kalenderjahr im Geburtstags- & Jubiläumskalender:** Im Kalender-Dialog lässt sich jedes beliebige Jahr direkt eingeben oder per Schnellwahl-Buttons (*Dieses Jahr* / *Nächstes Jahr*) auswählen – z. B. um schon heute den Familienkalender für nächstes Jahr zu erstellen.
+          - **Exakte Wochentage, Alter & Jubiläen passend zum gewählten Jahr:** Sowohl die Live-Tabs im Kalender-Dialog als auch der **druckbare HTML-Wandkalender** (inkl. ``Mo``–``So`` je Datum) und der **``.ics``-Kalenderexport** berechnen Alter, Hochzeitsjubiläen und Startjahr exakt für das ausgewählte Kalenderjahr.
 
           ### Neu in v1.6.0
           - **Gemütliche & intuitive Storybook-Oberfläche („Familienatelier“):** Zweizeilige Werkzeugleiste mit Live-Farbvorschau (Theme-Swatch), Schnellzugriff **``📖 Familienbuch``**, erklärenden Tooltips, herzlicher Willkommens-Ansicht im leeren Zustand sowie modernisiertem Personen-Inspektor mit rundem Porträt-Medaillon & Direktaktionen.

@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import tkinter as tk
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 
@@ -773,6 +773,26 @@ class StammbaumApp(tk.Tk):
             foreground=[("readonly", ui_text), ("disabled", ui_muted)],
             selectbackground=[("readonly", entry_bg)],
             selectforeground=[("readonly", ui_text)],
+            bordercolor=[("focus", ui_accent)],
+        )
+
+        style.configure(
+            "TSpinbox",
+            fieldbackground=entry_bg,
+            background=ui_surface_alt,
+            foreground=ui_text,
+            arrowcolor=ui_text,
+            insertcolor=ui_text,
+            bordercolor=ui_border,
+            lightcolor=ui_border,
+            darkcolor=ui_border,
+            padding=(5, 4),
+            font=(UI_FONT, 9),
+        )
+        style.map(
+            "TSpinbox",
+            fieldbackground=[("disabled", ui_surface_alt)],
+            foreground=[("disabled", ui_muted)],
             bordercolor=[("focus", ui_accent)],
         )
 
@@ -3524,11 +3544,30 @@ class StammbaumApp(tk.Tk):
         dlg = tk.Toplevel(self)
         self._style_dialog(dlg)
         dlg.title(i18n.tr("calendar_dialog_title"))
-        dlg.geometry("640x560")
-        dlg.minsize(560, 460)
+        dlg.geometry("660x600")
+        dlg.minsize(580, 480)
         dlg.transient(self)
 
+        current_year = date.today().year
+        year_var = tk.StringVar(value=str(current_year))
         include_deceased_var = tk.BooleanVar(value=False)
+        dlg._year_var = year_var
+
+        def parse_selected_year(show_error: bool = False) -> int | None:
+            raw = year_var.get().strip()
+            try:
+                yr = int(raw)
+            except (TypeError, ValueError):
+                yr = 0
+            if 1 <= yr <= 9999:
+                return yr
+            if show_error:
+                messagebox.showerror(
+                    i18n.tr("cal_export_failed"),
+                    i18n.tr("cal_invalid_year"),
+                    parent=dlg,
+                )
+            return None
 
         # Bottom Action Bar (always visible)
         bottom_wrap = ttk.Frame(dlg, padding=(12, 6, 12, 10))
@@ -3538,11 +3577,14 @@ class StammbaumApp(tk.Tk):
         action_bar.pack(fill=tk.X)
 
         def export_html_calendar() -> None:
+            sel_year = parse_selected_year(show_error=True)
+            if sel_year is None:
+                return
             path = filedialog.asksaveasfilename(
                 parent=dlg,
                 title=i18n.tr("cal_export_html"),
                 defaultextension=".html",
-                initialfile="geburtstagskalender.html",
+                initialfile=f"geburtstagskalender-{sel_year}.html",
                 filetypes=[("HTML", "*.html"), ("Alle Dateien", "*.*")],
             )
             if not path:
@@ -3554,7 +3596,8 @@ class StammbaumApp(tk.Tk):
                     theme_name=self.theme_name.get(),
                     include_deceased=include_deceased_var.get(),
                     include_anniversaries=True,
-                    title=i18n.tr("cal_html_title"),
+                    title=f"{i18n.tr('cal_html_title')} {sel_year}",
+                    reference_year=sel_year,
                 )
                 if messagebox.askyesno(
                     i18n.tr("cal_export_success"),
@@ -3569,11 +3612,14 @@ class StammbaumApp(tk.Tk):
                 messagebox.showerror(i18n.tr("cal_export_failed"), str(exc), parent=dlg)
 
         def export_ics_calendar() -> None:
+            sel_year = parse_selected_year(show_error=True)
+            if sel_year is None:
+                return
             path = filedialog.asksaveasfilename(
                 parent=dlg,
                 title=i18n.tr("cal_export_ics"),
                 defaultextension=".ics",
-                initialfile="geburtstage.ics",
+                initialfile=f"geburtstage-{sel_year}.ics",
                 filetypes=[("iCalendar (*.ics)", "*.ics"), ("Alle Dateien", "*.*")],
             )
             if not path:
@@ -3584,6 +3630,7 @@ class StammbaumApp(tk.Tk):
                     path,
                     include_deceased=include_deceased_var.get(),
                     include_anniversaries=True,
+                    reference_year=sel_year,
                 )
                 messagebox.showinfo(
                     i18n.tr("cal_export_success"),
@@ -3610,20 +3657,48 @@ class StammbaumApp(tk.Tk):
             command=dlg.destroy,
         ).pack(side=tk.RIGHT)
 
+        # Top Year Selector Bar
+        year_bar = ttk.Frame(dlg, padding=(12, 10, 12, 2))
+        year_bar.pack(side=tk.TOP, fill=tk.X)
+        ttk.Label(year_bar, text=i18n.tr("cal_year_label"), style="Section.TLabel").pack(side=tk.LEFT)
+        year_spin = ttk.Spinbox(
+            year_bar,
+            from_=1900,
+            to=2200,
+            textvariable=year_var,
+            width=7,
+            command=lambda: refresh_all(silent=True),
+        )
+        year_spin.pack(side=tk.LEFT, padx=(6, 10))
+
+        def set_year(target_year: int) -> None:
+            year_var.set(str(target_year))
+            refresh_all(silent=True)
+
+        ttk.Button(
+            year_bar,
+            text=i18n.tr("cal_year_this").format(year=current_year),
+            command=lambda: set_year(current_year),
+            style="Quick.TButton",
+        ).pack(side=tk.LEFT)
+        ttk.Button(
+            year_bar,
+            text=i18n.tr("cal_year_next").format(year=current_year + 1),
+            command=lambda: set_year(current_year + 1),
+            style="Quick.TButton",
+        ).pack(side=tk.LEFT, padx=(6, 0))
+
         # Notebook with 2 tabs
         nb = ttk.Notebook(dlg)
-        nb.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=12, pady=(10, 4))
+        nb.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=12, pady=(6, 4))
 
         # --- Tab 1: Nächste Geburtstage & Jubiläen ---
         tab_upcoming = ttk.Frame(nb, padding=(10, 10, 10, 10))
         nb.add(tab_upcoming, text=i18n.tr("cal_tab_upcoming"))
 
-        entries = upcoming_calendar(self.tree, limit=60)
-        ttk.Label(
-            tab_upcoming,
-            text=i18n.tr("cal_upcoming_header").format(n=len(entries)),
-            style="Section.TLabel",
-        ).pack(anchor=tk.W, pady=(0, 6))
+        entries: list[dict] = []
+        up_header_lbl = ttk.Label(tab_upcoming, text="", style="Section.TLabel")
+        up_header_lbl.pack(anchor=tk.W, pady=(0, 6))
 
         up_frame = ttk.Frame(tab_upcoming)
         up_frame.pack(fill=tk.BOTH, expand=True)
@@ -3634,20 +3709,40 @@ class StammbaumApp(tk.Tk):
         lst_up.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         sb_up.pack(side=tk.RIGHT, fill=tk.Y)
 
-        if not entries:
-            lst_up.insert(tk.END, i18n.tr("cal_no_upcoming"))
-        else:
-            for item in entries:
-                days = item["days_until"]
-                if days == 0:
-                    when = i18n.tr("cal_today")
-                elif days == 1:
-                    when = i18n.tr("cal_in_one_day")
-                else:
-                    when = i18n.tr("cal_in_days").format(n=days)
-                icon = "🎂" if item["kind"] == "birthday" else "💍"
-                sub = f" – {item['subtitle']}" if item.get("subtitle") else ""
-                lst_up.insert(tk.END, f"{item['next_date']} ({when:>12})  {icon} {item['title']}{sub}")
+        def refresh_upcoming(sel_year: int) -> None:
+            lst_up.delete(0, tk.END)
+            if sel_year == current_year:
+                new_entries = upcoming_calendar(self.tree, limit=60)
+                up_header_lbl.configure(
+                    text=i18n.tr("cal_upcoming_header").format(n=len(new_entries))
+                )
+            else:
+                new_entries = upcoming_calendar(
+                    self.tree, today=date(sel_year, 1, 1), limit=60
+                )
+                up_header_lbl.configure(
+                    text=i18n.tr("cal_upcoming_year_header").format(
+                        year=sel_year, n=len(new_entries)
+                    )
+                )
+            entries[:] = new_entries
+            if not entries:
+                lst_up.insert(tk.END, i18n.tr("cal_no_upcoming"))
+            else:
+                for item in entries:
+                    days = item["days_until"]
+                    if days == 0:
+                        when = i18n.tr("cal_today")
+                    elif days == 1:
+                        when = i18n.tr("cal_in_one_day")
+                    else:
+                        when = i18n.tr("cal_in_days").format(n=days)
+                    icon = "🎂" if item["kind"] == "birthday" else "💍"
+                    sub = f" – {item['subtitle']}" if item.get("subtitle") else ""
+                    lst_up.insert(
+                        tk.END,
+                        f"{item['next_date']} ({when:>12})  {icon} {item['title']}{sub}",
+                    )
 
         def jump_upcoming(_event=None) -> None:
             sel = lst_up.curselection()
@@ -3678,18 +3773,22 @@ class StammbaumApp(tk.Tk):
 
         yearly_row_pids: list[str | None] = []
 
-        def refresh_yearly() -> None:
+        def refresh_yearly(sel_year: int) -> None:
             lst_yr.delete(0, tk.END)
             yearly_row_pids.clear()
             months = (
                 _analysis.monthly_birthday_list(
-                    self.tree, include_deceased=include_deceased_var.get()
+                    self.tree,
+                    include_deceased=include_deceased_var.get(),
+                    reference_year=sel_year,
                 )
                 if hasattr(_analysis, "monthly_birthday_list")
                 else []
             )
             total = sum(len(m.get("entries") or []) for m in months)
-            yr_count_lbl.configure(text=i18n.tr("cal_yearly_count").format(n=total))
+            yr_count_lbl.configure(
+                text=i18n.tr("cal_yearly_count_year").format(year=sel_year, n=total)
+            )
             if total == 0:
                 lst_yr.insert(tk.END, i18n.tr("cal_no_birthdays"))
                 yearly_row_pids.append(None)
@@ -3726,11 +3825,23 @@ class StammbaumApp(tk.Tk):
                         lst_yr.itemconfig(tk.END, fg=str(pal["ui_muted"]))
                     yearly_row_pids.append(e.get("person_id"))
 
+        def refresh_all(silent: bool = True) -> None:
+            sel_year = parse_selected_year(show_error=not silent)
+            if sel_year is None:
+                return
+            refresh_upcoming(sel_year)
+            refresh_yearly(sel_year)
+
+        dlg._refresh_calendar = refresh_all
+        year_spin.bind("<KeyRelease>", lambda _e: refresh_all(silent=True))
+        year_spin.bind("<Return>", lambda _e: refresh_all(silent=True))
+        year_spin.bind("<FocusOut>", lambda _e: refresh_all(silent=True))
+
         ttk.Checkbutton(
             yr_top,
             text=i18n.tr("cal_include_deceased"),
             variable=include_deceased_var,
-            command=refresh_yearly,
+            command=lambda: refresh_all(silent=True),
         ).pack(side=tk.LEFT)
         yr_count_lbl.pack(side=tk.RIGHT)
 
@@ -3743,7 +3854,7 @@ class StammbaumApp(tk.Tk):
                 self.select_person(pid, center=True)
 
         lst_yr.bind("<Double-Button-1>", jump_yearly)
-        refresh_yearly()
+        refresh_all(silent=True)
 
         return dlg
 
