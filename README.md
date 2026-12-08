@@ -4,11 +4,30 @@ Windows-Desktop-Software zum einfachen Erfassen, Gestalten und Drucken des eigen
 
 ## Installation unter Windows (empfohlen)
 
-1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.1.0.exe`** herunterladen.
+1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.2.0.exe`** herunterladen.
 2. Doppelklicken und dem Installations-Assistenten folgen (keine Python-Installation und standardmäßig keine Administratorrechte nötig).
 3. Über das Startmenü oder die Desktop-Verknüpfung starten.
 
 Alternativ steht im Release auch eine **Portable-ZIP-Version** bereit (einfach entpacken und `GideonsStammbaum.exe` starten).
+
+## Neu in Version 1.2.0
+
+- **Modernes, vollständig Theme-gesteuertes UI (inkl. Dark Mode)**: Die gesamte
+  Programmoberfläche (Werkzeugleiste, Editor-Seitenleiste, Tabs, Eingabefelder,
+  Buttons, Status- und Legendenleiste) passt sich dynamisch an alle 12 Designs an –
+  einschließlich echtem Dark Mode bei *Modern* und *Nachthimmel*.
+- **Erweiterte Namensfelder & Namensänderungen**: Rufname/Vorname, **Weitere Vornamen**,
+  optionaler **Geburtsvorname / früherer Vorname** (`ehem. …`), **Geburtsname** als
+  primärer Standard-Nachname sowie optionaler **abweichender aktueller Familienname**
+  (`geb. …`) – sichtbar auf Karten, im PDF/SVG-Export, in der HTML-Chronik und in GEDCOM.
+- **Verbesserte Mehrfach-Partnerschaften / 2. Ehe**: Klare Nummerierung aller
+  Partnerschaften, eigene `+ Kind`-Aktion je Partnerschaft, gezielter Auswahldialog
+  beim Hinzufügen eines Kindes bei mehreren Ehen sowie saubere Darstellung von 2, 3
+  oder mehr Partnerschaften nebeneinander ohne Linien-Kollisionen.
+- **Zwillinge & Mehrlinge**: Direkte Funktion `+ Zwilling hinzufügen` (Editor &
+  Kontextmenü), Mehrlings-Verwaltung pro Familie (`Zwillinge…`), gemeinsame
+  Chevron-Spitze (`⋀`) mit `Zwillinge`/`Drillinge`-Badge auf Karte & PDF/SVG,
+  Erkennung im Verwandtschaftsrechner und Plausibilitätsprüfung.
 
 ## Start aus dem Quellcode (Entwickler)
 
@@ -23,23 +42,28 @@ pythonw main.py
 
 ## Funktionen
 
-- **Stammbaum erfassen**: Personen mit Vorname, **Geburtsname**, **Familienname**,
-  Titel, Spitzname, Geschlecht, Geburts-/Sterbedatum und -ort, Notizen und beliebig
-  vielen weiteren Ereignissen (Hochzeit, Scheidung, Adoption, Umzug, Beruf …).
-- **Flexible Eltern- & Beziehungsverwaltung**:
+- **Stammbaum erfassen**: Personen mit Rufname/Vorname, **weiteren Vornamen**,
+  optionalem **Geburtsvorname** (`ehem. …`), **Geburtsname** (Standard-Nachname),
+  optionalem **abweichendem Familiennamen** (`geb. …`), Titel, Spitzname, Geschlecht,
+  Geburts-/Sterbedatum und -ort, Notizen und beliebig vielen weiteren Ereignissen
+  (Hochzeit, Scheidung, Adoption, Umzug, Beruf …).
+- **Flexible Eltern-, Mehrfachehen- & Zwillingsverwaltung**:
   - Beliebige zwei (oder ein) Elternteile pro Kind zuordnen – **auch unverheiratete
-    Eltern**, Patchwork-Familien, Alleinerziehende sowie **Adoptiv-, Pflege- und
-    Stiefkinder** (`Eltern festlegen / ändern…` im Editor & Kontextmenü).
+    Eltern**, Patchwork-Familien, **2./3. Ehe**, Alleinerziehende sowie **Adoptiv-,
+    Pflege- und Stiefkinder** (`Eltern festlegen / ändern…` im Editor & Kontextmenü).
+  - **Zwillinge & Mehrlinge** mit gemeinsamer Chevron-Linie (`⋀`), Badge und
+    automatischer Berücksichtigung in Layout, Export, Verwandtschaftsrechner & GEDCOM.
   - Beziehungsarten pro Partnerschaft: *Verheiratet (`oo`)*, *Unverheiratet / Eltern (`♥`)*,
     *Lebenspartnerschaft (`∞`)*, *Geschieden (`o|o`)*, *Getrennt (`o/o`)* und *Verwitwet (`†`)*
     mit eigener Linienart, Farbcodierung und Legende.
   - Vorhandene Personen nachträglich als Partner oder Kinder verknüpfen.
 - **Foto je Person**: JPG, PNG, GIF, BMP, WEBP als Foto hinterlegen – sichtbar
   im Editor, auf der Stammbaum-Karte, in der HTML-Chronik und im PDF-Ausdruck.
-- **12 künstlerische Designs & 5 Kartenstile**: *Klassisch, Modern, Natur, Elegant,
-  Pergament, Ozean, Königlich, Aquarell, Nachthimmel, Kirschblüte, Bauhaus* und
-  *Antik-Urkunde* mit individuellen Kartenstilen (`classic`, `modern`, `double_border`,
-  `banner`, `ornate`) sowie frei wählbarer Hintergrundfarbe oder eigenem Hintergrundbild.
+- **12 künstlerische Designs & 5 Kartenstile (inkl. Dark Mode)**: *Klassisch, Modern,
+  Natur, Elegant, Pergament, Ozean, Königlich, Aquarell, Nachthimmel, Kirschblüte,
+  Bauhaus* und *Antik-Urkunde* mit individuellen Kartenstilen (`classic`, `modern`,
+  `double_border`, `banner`, `ornate`), vollständig abgestimmter App-Oberfläche sowie
+  frei wählbarer Hintergrundfarbe oder eigenem Hintergrundbild.
 - **Ansichten inkl. Sanduhr-Ansicht**: Gesamter Stammbaum, Nachfahren, Vorfahren,
   **Sanduhr-Ansicht (Vorfahren + Nachfahren ab Auswahl)** und Nebenzweig – direkt
   auf der Karte sowie im PDF-/SVG-Export.

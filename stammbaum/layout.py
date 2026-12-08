@@ -39,10 +39,10 @@ class Edge:
     y1: float
     x2: float
     y2: float
-    kind: str = "line"       # "line" | "couple" | "child"
-    label: str = ""          # z. B. Hochzeitsjahr ("oo 1974") oder "adopt."
+    kind: str = "line"       # "line" | "couple" | "child" | "twin"
+    label: str = ""          # z. B. Hochzeitsjahr ("oo 1974"), "adopt." oder "Zwillinge"
     style: str = "solid"     # "solid" | "dashed" | "dotted" | "double"
-    relation_type: str = ""  # "married"|"unmarried"|"partnership"|"divorced"|"separated"|"widowed"|"adopted"|"foster"|"step"|""
+    relation_type: str = ""  # "married"|"unmarried"|"partnership"|"divorced"|"separated"|"widowed"|"adopted"|"foster"|"step"|"twin"|""
 
 
 @dataclass
@@ -108,26 +108,70 @@ def _family_label(fam: Family) -> str:
     return ""
 
 
+def _twin_group_label(count: int) -> str:
+    if count == 2:
+        return "Zwillinge"
+    if count == 3:
+        return "Drillinge"
+    return f"{count}-linge"
+
+
 def _add_orthogonal_children_edges(
     layout: Layout,
     parent_x: float,
     parent_bottom_y: float,
     child_centers: list[tuple[float, float]],
     child_relations: list[str] | None = None,
+    twin_index_groups: list[list[int]] | None = None,
+    mid_y_override: float | None = None,
 ) -> None:
-    """Verbindet Elternpunkt mit allen Kindern über eine saubere waagerechte Linie."""
+    """Verbindet Elternpunkt mit allen Kindern über eine saubere waagerechte Linie.
+
+    Zwillings-/Mehrlingsgruppen werden über einen gemeinsamen Verzweigungspunkt
+    mit umgekehrten V-Linien (Chevron, kind='twin') angebunden.
+    """
     if not child_centers:
         return
     child_top_y = child_centers[0][1] - BOX_H / 2
-    mid_y = parent_bottom_y + (child_top_y - parent_bottom_y) * 0.5
+    mid_y = (
+        mid_y_override
+        if mid_y_override is not None
+        else parent_bottom_y + (child_top_y - parent_bottom_y) * 0.5
+    )
     # Senkrecht von Eltern bis zur Verteilerlinie
     layout.edges.append(Edge(parent_x, parent_bottom_y, parent_x, mid_y, kind="child"))
-    xs = [cx for cx, _ in child_centers]
-    left_x = min(min(xs), parent_x)
-    right_x = max(max(xs), parent_x)
+
+    valid_twin_groups: list[list[int]] = []
+    twin_members: set[int] = set()
+    if twin_index_groups:
+        n_children = len(child_centers)
+        for grp in twin_index_groups:
+            cleaned: list[int] = []
+            for idx in grp:
+                if 0 <= idx < n_children and idx not in twin_members and idx not in cleaned:
+                    cleaned.append(idx)
+            if len(cleaned) >= 2:
+                valid_twin_groups.append(cleaned)
+                twin_members.update(cleaned)
+
+    bus_xs: list[float] = [
+        cx for idx, (cx, _) in enumerate(child_centers) if idx not in twin_members
+    ]
+    twin_mids: list[float] = []
+    for grp in valid_twin_groups:
+        t_mid = sum(child_centers[i][0] for i in grp) / len(grp)
+        twin_mids.append(t_mid)
+        bus_xs.append(t_mid)
+
+    left_x = min(min(bus_xs), parent_x)
+    right_x = max(max(bus_xs), parent_x)
     if right_x - left_x > 0.5:
         layout.edges.append(Edge(left_x, mid_y, right_x, mid_y, kind="child"))
+
+    # Normale Einzelkinder (senkrechte Verbindung)
     for idx, (cx, cy) in enumerate(child_centers):
+        if idx in twin_members:
+            continue
         crel = (
             child_relations[idx]
             if (child_relations and idx < len(child_relations))
@@ -148,6 +192,30 @@ def _add_orthogonal_children_edges(
             )
         else:
             layout.edges.append(Edge(cx, mid_y, cx, cy - BOX_H / 2, kind="child"))
+
+    # Zwillings- / Mehrlingsgruppen (diagonale Chevron-Linien ab (twin_mid_x, mid_y))
+    for grp, twin_mid_x in zip(valid_twin_groups, twin_mids):
+        t_label = _twin_group_label(len(grp))
+        for pos, idx in enumerate(grp):
+            cx, cy = child_centers[idx]
+            crel = (
+                child_relations[idx]
+                if (child_relations and idx < len(child_relations))
+                else "biological"
+            )
+            is_non_bio = bool(crel and crel != "biological")
+            layout.edges.append(
+                Edge(
+                    twin_mid_x,
+                    mid_y,
+                    cx,
+                    cy - BOX_H / 2,
+                    kind="twin",
+                    label=t_label if pos == 0 else "",
+                    style="dashed" if is_non_bio else "solid",
+                    relation_type=crel if is_non_bio else "twin",
+                )
+            )
 
 
 def _layout_descendants_core(
@@ -173,6 +241,62 @@ def _layout_descendants_core(
         partners: list[tuple[str, Family]]
         children_by_fam: list[tuple[int, Family, list["_Unit"]]]
         width: float = BOX_W
+
+    def _reorder_for_twins(
+        c_units: list[_Unit], fam: Family
+    ) -> tuple[list[_Unit], list[list[int]]]:
+        """Sortiert Kinder so um, dass Zwillinge/Mehrlinge nebeneinander liegen."""
+        raw_groups = getattr(fam, "twin_groups", None) or []
+        if not raw_groups or len(c_units) < 2:
+            return c_units, []
+
+        unit_by_id = {cu.primary: cu for cu in c_units}
+        order_pos = {cu.primary: i for i, cu in enumerate(c_units)}
+        pid_to_group: dict[str, list[str]] = {}
+        assigned: set[str] = set()
+        for raw in raw_groups:
+            if not raw:
+                continue
+            members = [
+                pid for pid in raw
+                if pid in unit_by_id and pid not in assigned
+            ]
+            # Duplikate innerhalb derselben Gruppe entfernen, Reihenfolge aus c_units erhalten
+            seen_in_grp: set[str] = set()
+            unique_members: list[str] = []
+            for pid in members:
+                if pid not in seen_in_grp:
+                    seen_in_grp.add(pid)
+                    unique_members.append(pid)
+            unique_members.sort(key=lambda pid: order_pos[pid])
+            if len(unique_members) >= 2:
+                for pid in unique_members:
+                    pid_to_group[pid] = unique_members
+                    assigned.add(pid)
+
+        if not pid_to_group:
+            return c_units, []
+
+        reordered: list[_Unit] = []
+        emitted: set[str] = set()
+        twin_index_groups: list[list[int]] = []
+        for cu in c_units:
+            if cu.primary in emitted:
+                continue
+            grp = pid_to_group.get(cu.primary)
+            if grp:
+                indices: list[int] = []
+                for pid in grp:
+                    if pid not in emitted:
+                        indices.append(len(reordered))
+                        reordered.append(unit_by_id[pid])
+                        emitted.add(pid)
+                if len(indices) >= 2:
+                    twin_index_groups.append(indices)
+            else:
+                reordered.append(cu)
+                emitted.add(cu.primary)
+        return reordered, twin_index_groups
 
     def build_unit(pid: str) -> _Unit | None:
         if pid in claimed or pid not in tree.persons:
@@ -207,6 +331,19 @@ def _layout_descendants_core(
             if c_units:
                 children_by_fam.append((fam_partner_idx.get(fam.id, -1), fam, c_units))
 
+        # Bei >= 2 Partnern: Kinder nach visueller Partner-Reihenfolge ordnen
+        # (partner_0 links, Einzelkinder mittig, partner_1 rechts, partner_2+ weiter rechts)
+        if len(partners) >= 2 and len(children_by_fam) > 1:
+            def _fam_sort_key(item: tuple[int, Family, list[_Unit]]) -> int:
+                p_idx = item[0]
+                if p_idx == 0:
+                    return 0
+                if p_idx < 0:
+                    return 1
+                return p_idx + 1
+
+            children_by_fam.sort(key=_fam_sort_key)
+
         unit = _Unit(primary=pid, partners=partners, children_by_fam=children_by_fam)
         num_boxes = 1 + len(partners)
         own_w = num_boxes * BOX_W + max(0, num_boxes - 1) * COUPLE_GAP
@@ -233,26 +370,58 @@ def _layout_descendants_core(
                     root_units.append(u)
 
     def place_unit(unit: _Unit, left_x: float, y: float) -> float:
-        """Platziert Einheit in [left_x, left_x + unit.width] und liefert center_x."""
+        """Platziert Einheit in [left_x, left_x + unit.width] und liefert primary_x."""
         center_x = left_x + unit.width / 2
-        num_boxes = 1 + len(unit.partners)
+        n_partners = len(unit.partners)
+        num_boxes = 1 + n_partners
         own_w = num_boxes * BOX_W + max(0, num_boxes - 1) * COUPLE_GAP
         first_cx = center_x - own_w / 2 + BOX_W / 2
 
-        box_xs: list[float] = [first_cx]
-        layout.nodes.append(Node(x=first_cx, y=y, person_id=unit.primary))
+        all_children = [cu for _, _, c_list in unit.children_by_fam for cu in c_list]
+        children_w = (
+            sum(cu.width for cu in all_children) + H_GAP * (len(all_children) - 1)
+            if all_children
+            else 0.0
+        )
+        children_left_x = center_x - children_w / 2
 
-        for idx, (partner_id, fam) in enumerate(unit.partners):
-            px = first_cx + (idx + 1) * (BOX_W + COUPLE_GAP)
-            box_xs.append(px)
-            layout.nodes.append(Node(x=px, y=y, person_id=partner_id))
-            prev_x = box_xs[idx]
+        # Bei >= 2 Partnern: Hauptperson möglichst nah an der Trennstelle zwischen
+        # linker Familie (partner_0) und rechter Familie (partner_1+) ausrichten,
+        # strikt innerhalb [left_x, left_x + unit.width] geklemmt (keine Überlappungen).
+        if n_partners >= 2 and all_children:
+            left_group_children = [
+                cu for p_idx, _, c_list in unit.children_by_fam if p_idx == 0 for cu in c_list
+            ]
+            right_group_children = [
+                cu for p_idx, _, c_list in unit.children_by_fam if p_idx != 0 for cu in c_list
+            ]
+            if left_group_children and right_group_children:
+                left_block_w = sum(cu.width for cu in left_group_children) + H_GAP * (
+                    len(left_group_children) - 1
+                )
+                split_x = children_left_x + left_block_w + H_GAP / 2
+                ideal_first_cx = split_x - (BOX_W + COUPLE_GAP)
+                min_first_cx = left_x + BOX_W / 2
+                max_first_cx = left_x + unit.width - own_w + BOX_W / 2
+                first_cx = max(min_first_cx, min(max_first_cx, ideal_first_cx))
+
+        partner_xs: dict[int, float] = {}
+        if n_partners == 0:
+            primary_x = first_cx
+            layout.nodes.append(Node(x=primary_x, y=y, person_id=unit.primary))
+        elif n_partners == 1:
+            primary_x = first_cx
+            p0_x = first_cx + (BOX_W + COUPLE_GAP)
+            partner_xs[0] = p0_x
+            layout.nodes.append(Node(x=primary_x, y=y, person_id=unit.primary))
+            partner_id, fam = unit.partners[0]
+            layout.nodes.append(Node(x=p0_x, y=y, person_id=partner_id))
             rel = _family_relation_type(fam)
             layout.edges.append(
                 Edge(
-                    prev_x + BOX_W / 2,
+                    primary_x + BOX_W / 2,
                     y,
-                    px - BOX_W / 2,
+                    p0_x - BOX_W / 2,
                     y,
                     kind="couple",
                     label=_family_label(fam),
@@ -260,35 +429,142 @@ def _layout_descendants_core(
                     relation_type=rel,
                 )
             )
+        else:
+            # >= 2 Partner: [partner_0, primary, partner_1, partner_2, ...]
+            p0_x = first_cx
+            primary_x = first_cx + (BOX_W + COUPLE_GAP)
+            partner_xs[0] = p0_x
 
-        all_children = [cu for _, _, c_list in unit.children_by_fam for cu in c_list]
+            p0_id, fam0 = unit.partners[0]
+            layout.nodes.append(Node(x=p0_x, y=y, person_id=p0_id))
+            layout.nodes.append(Node(x=primary_x, y=y, person_id=unit.primary))
+
+            rel0 = _family_relation_type(fam0)
+            layout.edges.append(
+                Edge(
+                    p0_x + BOX_W / 2,
+                    y,
+                    primary_x - BOX_W / 2,
+                    y,
+                    kind="couple",
+                    label=_family_label(fam0),
+                    style=_relation_edge_style(rel0),
+                    relation_type=rel0,
+                )
+            )
+
+            for idx in range(1, n_partners):
+                partner_id, fam = unit.partners[idx]
+                px = first_cx + (idx + 1) * (BOX_W + COUPLE_GAP)
+                partner_xs[idx] = px
+                layout.nodes.append(Node(x=px, y=y, person_id=partner_id))
+                rel = _family_relation_type(fam)
+                style = _relation_edge_style(rel)
+                lbl = _family_label(fam)
+                if idx == 1:
+                    layout.edges.append(
+                        Edge(
+                            primary_x + BOX_W / 2,
+                            y,
+                            px - BOX_W / 2,
+                            y,
+                            kind="couple",
+                            label=lbl,
+                            style=style,
+                            relation_type=rel,
+                        )
+                    )
+                else:
+                    # 3.+ Partner: orthogonale Überkopf-Ehebrücke direkt von primary zu partner_k
+                    bridge_y = y - BOX_H / 2 - 14.0 - (idx - 2) * 14.0
+                    start_x = min(
+                        primary_x + (idx - 2) * 12.0,
+                        primary_x + BOX_W / 2 - 12.0,
+                    )
+                    layout.edges.append(
+                        Edge(
+                            start_x,
+                            y - BOX_H / 2,
+                            start_x,
+                            bridge_y,
+                            kind="couple",
+                            style=style,
+                            relation_type=rel,
+                        )
+                    )
+                    layout.edges.append(
+                        Edge(
+                            start_x,
+                            bridge_y,
+                            px,
+                            bridge_y,
+                            kind="couple",
+                            label=lbl,
+                            style=style,
+                            relation_type=rel,
+                        )
+                    )
+                    layout.edges.append(
+                        Edge(
+                            px,
+                            bridge_y,
+                            px,
+                            y - BOX_H / 2,
+                            kind="couple",
+                            style=style,
+                            relation_type=rel,
+                        )
+                    )
+
         if all_children:
-            children_w = sum(cu.width for cu in all_children) + H_GAP * (len(all_children) - 1)
-            cx = center_x - children_w / 2
+            cx = children_left_x
             child_y = y + BOX_H + V_GAP
-            for p_idx, fam, c_list in unit.children_by_fam:
+            n_fams = len(unit.children_by_fam)
+            gap_top = y + BOX_H / 2
+            for fam_pos, (p_idx, fam, c_list) in enumerate(unit.children_by_fam):
+                ordered_c_list, twin_index_groups = _reorder_for_twins(c_list, fam)
                 child_centers: list[tuple[float, float]] = []
                 fam_crels = getattr(fam, "child_relations", {}) or {}
                 c_rels: list[str] = []
-                for cu in c_list:
+                for cu in ordered_c_list:
                     child_cx = place_unit(cu, cx, child_y)
                     child_centers.append((child_cx, child_y))
                     c_rels.append(fam_crels.get(cu.primary, "biological"))
                     cx += cu.width + H_GAP
-                if p_idx >= 0 and (p_idx + 1) < len(box_xs):
-                    # Verbindung startet mittig zwischen beiden Partnern
-                    anchor_x = (
-                        (box_xs[0] + box_xs[p_idx + 1]) / 2
-                        if p_idx == 0
-                        else (box_xs[p_idx] + box_xs[p_idx + 1]) / 2
-                    )
-                    anchor_y = y
-                else:
-                    anchor_x = box_xs[0]
-                    anchor_y = y + BOX_H / 2
-                _add_orthogonal_children_edges(layout, anchor_x, anchor_y, child_centers, c_rels)
 
-        return center_x
+                if p_idx in partner_xs:
+                    if n_partners == 1:
+                        anchor_x = (primary_x + partner_xs[0]) / 2
+                        anchor_y = y
+                    elif p_idx == 0:
+                        anchor_x = (partner_xs[0] + primary_x) / 2
+                        anchor_y = y
+                    elif p_idx == 1:
+                        anchor_x = (primary_x + partner_xs[1]) / 2
+                        anchor_y = y
+                    else:
+                        # 3.+ Partner: Kinder hängen sauber unter diesem Partner
+                        anchor_x = partner_xs[p_idx]
+                        anchor_y = y + BOX_H / 2
+                else:
+                    anchor_x = primary_x
+                    anchor_y = y + BOX_H / 2
+
+                mid_y_override: float | None = None
+                if n_fams > 1:
+                    mid_y_override = gap_top + 14.0 + (22.0 * fam_pos / (n_fams - 1))
+
+                _add_orthogonal_children_edges(
+                    layout,
+                    anchor_x,
+                    anchor_y,
+                    child_centers,
+                    c_rels,
+                    twin_index_groups=twin_index_groups,
+                    mid_y_override=mid_y_override,
+                )
+
+        return primary_x
 
     cur_x = MARGIN
     start_y = MARGIN + BOX_H / 2
@@ -467,6 +743,11 @@ def _finalize_bounds(layout: Layout) -> None:
     max_x = max(n.x for n in layout.nodes) + BOX_W / 2
     min_y = min(n.y for n in layout.nodes) - BOX_H / 2
     max_y = max(n.y for n in layout.nodes) + BOX_H / 2
+    if layout.edges:
+        min_x = min(min_x, min(min(e.x1, e.x2) for e in layout.edges))
+        max_x = max(max_x, max(max(e.x1, e.x2) for e in layout.edges))
+        min_y = min(min_y, min(min(e.y1, e.y2) for e in layout.edges) - 10.0)
+        max_y = max(max_y, max(max(e.y1, e.y2) for e in layout.edges))
     # Normalisieren, damit alles sauber ab MARGIN startet
     dx = MARGIN - min_x
     dy = MARGIN - min_y

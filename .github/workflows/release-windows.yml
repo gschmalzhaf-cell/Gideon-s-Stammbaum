@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release-Version (z. B. 1.1.0)"
+        description: "Release-Version (z. B. 1.2.0)"
         required: false
-        default: "1.1.0"
+        default: "1.2.0"
 
 permissions:
   contents: write
@@ -29,7 +29,7 @@ jobs:
             $version = $tag.TrimStart("v")
           } else {
             $version = "${{ inputs.version }}"
-            if (-not $version) { $version = "1.1.0" }
+            if (-not $version) { $version = "1.2.0" }
             $tag = "v$version"
           }
           echo "version=$version" >> $env:GITHUB_OUTPUT
@@ -110,7 +110,14 @@ jobs:
           ### Alternative: Portable Version
           - **``Gideons-Stammbaum-$ver-Windows-Portable.zip``** entpacken und ``GideonsStammbaum.exe`` direkt starten.
 
-          ### Neu in v1.1.0
+          ### Neu in v1.2.0
+          - **Modernisiertes, durchgängiges App-Design:** Einheitliche, moderne Oberfläche passend zu allen 12 Themes – inklusive echtem **Dark Mode** für *Modern* und *Nachthimmel*
+          - **Geburtsname als Standard-Nachname:** Erfassung über den Geburtsnamen mit optionalem abweichendem aktuellem Familiennamen (z. B. nach Heirat)
+          - **Weitere Vornamen & geänderter Vorname:** Unterstützung für zweite/weitere Vornamen sowie optionalen Geburtsvornamen bei Namensänderung (inkl. GEDCOM-Import/Export und Anzeige auf Karte, PDF, SVG & Chronik)
+          - **Sauberes Layout & Bedienung für 2. Ehe / Mehrfach-Partnerschaften:** Überschneidungsfreie Darstellung mehrerer Partnerschaften in Nachfahren- und Sanduhr-Ansicht, direkte Partnerschafts-Auswahl beim Kind-Hinzufügen sowie ``+ Weitere Partnerschaft / 2. Ehe``
+          - **Zwillinge & Mehrlinge:** Klassische Zwillings-V-Verbindung in Karte, PDF & SVG (inkl. Legende), direkte ``+ Zwilling``-Aktion, Zwillings-Verknüpfungsdialog, GEDCOM-Unterstützung sowie automatische Erkennung im Verwandtschaftsrechner und in der Plausibilitätsprüfung
+
+          ### Weitere Highlights (seit v1.1.0)
           - **Flexible Elternzuordnung pro Kind:** Beliebige Elternpaare auch für unverheiratete Paare sowie Unterscheidung nach leiblichen Eltern, Adoption, Pflege- und Stiefeltern
           - **Erweiterte visuelle Beziehungstypen:** Klare Linienstile, Symbole und Legende für alle Partnerschafts- und Eltern-Kind-Beziehungen (inkl. PDF- & SVG-Export)
           - **12 kreative Design-Themes mit 5 Kartenstilen:** Von Klassisch, Modern, Natur und Pergament bis Königlich, Nachthimmel u. v. m. – plus frei wählbare Hintergrundfarbe oder eigenes Hintergrundbild
@@ -122,7 +129,7 @@ jobs:
           - **Portables Medien-Paket (``.stammbaum.zip``):** Stammbaum inkl. aller Fotos und Dokumente in einer einzigen Datei sichern und teilen
 
           ### Bewährte Kernfunktionen
-          - Umfangreiche Personenerfassung (Vornamen, Geburts- & Familiennamen, Titel, Spitzname, Daten, Orte, Notizen, Lebens- & Familienereignisse)
+          - Umfangreiche Personenerfassung (Vornamen, weitere Vornamen, Geburts- & Familiennamen, Titel, Spitzname, Daten, Orte, Notizen, Lebens- & Familienereignisse)
           - Fotos in allen gängigen Formaten (JPG, PNG, GIF, BMP, WEBP) auf der Karte, im Editor und im PDF-Ausdruck
           - Ausdruck & Export als **PDF** (Poster A0–A3, Buch A4/A5/US-Letter oder **beliebiges Format in mm**, Hoch-/Querformat) sowie **SVG**
           - Ansicht & Druck begrenzbar auf Nachfahren, Vorfahren, Sanduhr oder Nebenzweig ab ausgewählter Person

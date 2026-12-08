@@ -64,6 +64,21 @@ PHOTO_EXTS_ALL = (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".ppm", ".pg
 
 VIEW_KEYS = ("all", "descendants", "ancestors", "hourglass", "branch")
 GENDER_KEYS = ("m", "f", "d")
+UI_FONT = "Segoe UI" if sys.platform == "win32" else "TkDefaultFont"
+
+
+def _shift_hex(hex_color: str, delta: int) -> str:
+    """Verschiebt einen #rrggbb-Farbwert um delta (-255..+255) für Hover-/Active-Zustände."""
+    s = (hex_color or "").strip().lstrip("#")
+    if len(s) != 6:
+        return hex_color
+    try:
+        r = max(0, min(255, int(s[0:2], 16) + delta))
+        g = max(0, min(255, int(s[2:4], 16) + delta))
+        b = max(0, min(255, int(s[4:6], 16) + delta))
+        return f"#{r:02x}{g:02x}{b:02x}"
+    except ValueError:
+        return hex_color
 
 
 def _enable_windows_dpi() -> None:
@@ -120,7 +135,7 @@ class StammbaumApp(tk.Tk):
         _enable_windows_dpi()
         super().__init__()
         i18n.set_language("de")
-        self.geometry("1340x820")
+        self.geometry("1360x840")
         self.minsize(960, 620)
         self._apply_icon()
         self._configure_styles()
@@ -147,15 +162,19 @@ class StammbaumApp(tk.Tk):
         self._photo_refs: list = []
         self._editor_photo_ref = None
         self._vars: dict[str, tk.StringVar] = {}
+        self._given_changed_var: tk.BooleanVar | None = None
+        self._surname_diff_var: tk.BooleanVar | None = None
         self._notes_text: tk.Text | None = None
         self._fam_vars: list[tuple[str, dict[str, tk.StringVar]]] = []
         self._events_listbox: tk.Listbox | None = None
         self._docs_listbox: tk.Listbox | None = None
         self._given_entry: ttk.Entry | None = None
+        self._tab_canvases: list[tk.Canvas] = []
         self._active_tab = 0
 
         self._build_menu()
         self._build_ui()
+        self._apply_ui_theme(get_theme(self.theme_name.get()))
         self._bind_canvas()
         self._bind_shortcuts()
         self.protocol("WM_DELETE_WINDOW", self.quit_app)
@@ -179,13 +198,342 @@ class StammbaumApp(tk.Tk):
             pass
 
     def _configure_styles(self) -> None:
-        style = ttk.Style(self)
-        for preferred in ("vista", "xpnative", "clam", "default"):
-            if preferred in style.theme_names():
-                style.theme_use(preferred)
+        self._style = ttk.Style(self)
+        for preferred in ("clam", "default"):
+            if preferred in self._style.theme_names():
+                self._style.theme_use(preferred)
                 break
-        style.configure("Accent.TButton", font=("TkDefaultFont", 9, "bold"))
-        style.configure("Section.TLabel", font=("TkDefaultFont", 9, "bold"))
+
+    def _ui_palette(self, theme: dict) -> dict[str, object]:
+        is_dark = bool(theme.get("is_dark", False))
+        ui_bg = theme.get("ui_bg", theme.get("bg", "#f2ecdf"))
+        ui_surface = theme.get("ui_surface", theme.get("box_fill", "#ffffff"))
+        ui_surface_alt = theme.get("ui_surface_alt", theme.get("header_bg", "#e8e2d5"))
+        ui_border = theme.get("ui_border", theme.get("line", "#cccccc"))
+        ui_text = theme.get("ui_text", theme.get("text", "#222222"))
+        ui_muted = theme.get("ui_muted", theme.get("subtext", "#666666"))
+        ui_accent = theme.get("ui_accent", theme.get("accent", "#9c7943"))
+        ui_accent_fg = theme.get("ui_accent_fg", "#ffffff")
+        entry_bg = _shift_hex(ui_surface, 10) if is_dark else "#ffffff"
+        hover_bg = _shift_hex(ui_surface_alt, 14 if is_dark else -10)
+        pressed_bg = _shift_hex(ui_surface_alt, 22 if is_dark else -18)
+        accent_hover = _shift_hex(ui_accent, 16 if is_dark else -14)
+        accent_pressed = _shift_hex(ui_accent, -16 if is_dark else -26)
+        return {
+            "is_dark": is_dark,
+            "ui_bg": ui_bg,
+            "ui_surface": ui_surface,
+            "ui_surface_alt": ui_surface_alt,
+            "ui_border": ui_border,
+            "ui_text": ui_text,
+            "ui_muted": ui_muted,
+            "ui_accent": ui_accent,
+            "ui_accent_fg": ui_accent_fg,
+            "entry_bg": entry_bg,
+            "hover_bg": hover_bg,
+            "pressed_bg": pressed_bg,
+            "accent_hover": accent_hover,
+            "accent_pressed": accent_pressed,
+        }
+
+    def _apply_ui_theme(self, theme: dict) -> None:
+        """Wendet die UI-Farbpalette des aktiven Themes auf alle ttk- und Tk-Widgets an."""
+        pal = self._ui_palette(theme)
+        ui_bg = str(pal["ui_bg"])
+        ui_surface = str(pal["ui_surface"])
+        ui_surface_alt = str(pal["ui_surface_alt"])
+        ui_border = str(pal["ui_border"])
+        ui_text = str(pal["ui_text"])
+        ui_muted = str(pal["ui_muted"])
+        ui_accent = str(pal["ui_accent"])
+        ui_accent_fg = str(pal["ui_accent_fg"])
+        entry_bg = str(pal["entry_bg"])
+        hover_bg = str(pal["hover_bg"])
+        pressed_bg = str(pal["pressed_bg"])
+        accent_hover = str(pal["accent_hover"])
+        accent_pressed = str(pal["accent_pressed"])
+
+        self.configure(bg=ui_bg)
+        self.option_add("*TCombobox*Listbox.background", entry_bg)
+        self.option_add("*TCombobox*Listbox.foreground", ui_text)
+        self.option_add("*TCombobox*Listbox.selectBackground", ui_accent)
+        self.option_add("*TCombobox*Listbox.selectForeground", ui_accent_fg)
+
+        style = self._style
+        style.configure(
+            ".",
+            background=ui_bg,
+            foreground=ui_text,
+            bordercolor=ui_border,
+            troughcolor=ui_surface_alt,
+            focuscolor=ui_accent,
+            font=(UI_FONT, 9),
+        )
+
+        # Frames
+        style.configure("TFrame", background=ui_bg)
+        style.configure("Toolbar.TFrame", background=ui_surface)
+        style.configure("Sidebar.TFrame", background=ui_surface)
+        style.configure("Status.TFrame", background=ui_surface_alt)
+
+        # Labels
+        style.configure("TLabel", background=ui_bg, foreground=ui_text, font=(UI_FONT, 9))
+        style.configure("Toolbar.TLabel", background=ui_surface, foreground=ui_muted, font=(UI_FONT, 9))
+        style.configure("Sidebar.TLabel", background=ui_surface, foreground=ui_text, font=(UI_FONT, 9))
+        style.configure("Muted.TLabel", background=ui_surface, foreground=ui_muted, font=(UI_FONT, 8))
+        style.configure("Heading.TLabel", background=ui_surface, foreground=ui_text, font=(UI_FONT, 11, "bold"))
+        style.configure("Section.TLabel", background=ui_surface, foreground=ui_accent, font=(UI_FONT, 9, "bold"))
+        style.configure("Status.TLabel", background=ui_surface_alt, foreground=ui_muted, font=(UI_FONT, 8))
+
+        # Buttons (flat modern style with crisp hover)
+        style.configure(
+            "TButton",
+            background=ui_surface_alt,
+            foreground=ui_text,
+            bordercolor=ui_border,
+            lightcolor=ui_surface_alt,
+            darkcolor=ui_surface_alt,
+            relief="flat",
+            borderwidth=1,
+            padding=(9, 4),
+            font=(UI_FONT, 9),
+        )
+        style.map(
+            "TButton",
+            background=[("disabled", ui_bg), ("pressed", pressed_bg), ("active", hover_bg)],
+            foreground=[("disabled", ui_muted)],
+            bordercolor=[("active", ui_accent), ("focus", ui_accent)],
+        )
+
+        style.configure(
+            "Toolbar.TButton",
+            background=ui_surface,
+            foreground=ui_text,
+            bordercolor=ui_surface,
+            lightcolor=ui_surface,
+            darkcolor=ui_surface,
+            relief="flat",
+            borderwidth=1,
+            padding=(8, 4),
+            font=(UI_FONT, 9),
+        )
+        style.map(
+            "Toolbar.TButton",
+            background=[("disabled", ui_surface), ("pressed", pressed_bg), ("active", ui_surface_alt)],
+            foreground=[("disabled", ui_muted)],
+            bordercolor=[("active", ui_border), ("pressed", ui_accent)],
+        )
+
+        style.configure(
+            "Accent.TButton",
+            background=ui_accent,
+            foreground=ui_accent_fg,
+            bordercolor=ui_accent,
+            lightcolor=ui_accent,
+            darkcolor=ui_accent,
+            relief="flat",
+            borderwidth=1,
+            padding=(10, 5),
+            font=(UI_FONT, 9, "bold"),
+        )
+        style.map(
+            "Accent.TButton",
+            background=[("disabled", ui_surface_alt), ("pressed", accent_pressed), ("active", accent_hover)],
+            foreground=[("disabled", ui_muted), ("active", ui_accent_fg)],
+            bordercolor=[("active", accent_hover)],
+        )
+
+        style.configure(
+            "TMenubutton",
+            background=ui_surface,
+            foreground=ui_text,
+            arrowcolor=ui_text,
+            bordercolor=ui_surface,
+            lightcolor=ui_surface,
+            darkcolor=ui_surface,
+            relief="flat",
+            borderwidth=1,
+            padding=(8, 4),
+            font=(UI_FONT, 9),
+        )
+        style.map(
+            "TMenubutton",
+            background=[("active", ui_surface_alt), ("pressed", pressed_bg)],
+            bordercolor=[("active", ui_border)],
+        )
+
+        # Notebook & Tabs
+        style.configure(
+            "TNotebook",
+            background=ui_surface,
+            bordercolor=ui_border,
+            tabmargins=(2, 4, 2, 0),
+        )
+        style.configure(
+            "TNotebook.Tab",
+            background=ui_surface_alt,
+            foreground=ui_muted,
+            bordercolor=ui_border,
+            lightcolor=ui_surface_alt,
+            darkcolor=ui_border,
+            padding=(10, 5),
+            font=(UI_FONT, 9),
+        )
+        style.map(
+            "TNotebook.Tab",
+            background=[("selected", ui_surface), ("active", hover_bg)],
+            foreground=[("selected", ui_text), ("active", ui_text)],
+            expand=[("selected", [1, 1, 1, 0])],
+        )
+
+        # Inputs
+        style.configure(
+            "TEntry",
+            fieldbackground=entry_bg,
+            foreground=ui_text,
+            insertcolor=ui_text,
+            bordercolor=ui_border,
+            lightcolor=ui_border,
+            darkcolor=ui_border,
+            padding=(6, 4),
+            font=(UI_FONT, 9),
+        )
+        style.map(
+            "TEntry",
+            bordercolor=[("focus", ui_accent)],
+            fieldbackground=[("disabled", ui_surface_alt)],
+            foreground=[("disabled", ui_muted)],
+        )
+
+        style.configure(
+            "TCombobox",
+            fieldbackground=entry_bg,
+            background=ui_surface_alt,
+            foreground=ui_text,
+            arrowcolor=ui_text,
+            bordercolor=ui_border,
+            lightcolor=ui_border,
+            darkcolor=ui_border,
+            padding=(5, 4),
+            font=(UI_FONT, 9),
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", entry_bg), ("disabled", ui_surface_alt)],
+            foreground=[("readonly", ui_text), ("disabled", ui_muted)],
+            selectbackground=[("readonly", entry_bg)],
+            selectforeground=[("readonly", ui_text)],
+            bordercolor=[("focus", ui_accent)],
+        )
+
+        # Checkbutton & Radiobutton
+        style.configure(
+            "TCheckbutton",
+            background=ui_surface,
+            foreground=ui_text,
+            indicatorcolor=entry_bg,
+            indicatorrelief="flat",
+            font=(UI_FONT, 9),
+        )
+        style.map(
+            "TCheckbutton",
+            background=[("active", ui_surface)],
+            indicatorcolor=[("selected", ui_accent), ("active", hover_bg)],
+            foreground=[("disabled", ui_muted)],
+        )
+
+        style.configure(
+            "TRadiobutton",
+            background=ui_bg,
+            foreground=ui_text,
+            indicatorcolor=entry_bg,
+            indicatorrelief="flat",
+            font=(UI_FONT, 9),
+        )
+        style.map(
+            "TRadiobutton",
+            background=[("active", ui_bg)],
+            indicatorcolor=[("selected", ui_accent), ("active", hover_bg)],
+        )
+
+        # LabelFrame & Separator
+        style.configure(
+            "TLabelframe",
+            background=ui_surface,
+            bordercolor=ui_border,
+            lightcolor=ui_border,
+            darkcolor=ui_border,
+            relief="solid",
+            borderwidth=1,
+        )
+        style.configure(
+            "TLabelframe.Label",
+            background=ui_surface,
+            foreground=ui_accent,
+            font=(UI_FONT, 9, "bold"),
+        )
+        style.configure("TSeparator", background=ui_border)
+
+        # Scrollbars
+        for sb_style in ("TScrollbar", "Vertical.TScrollbar", "Horizontal.TScrollbar"):
+            style.configure(
+                sb_style,
+                background=ui_surface_alt,
+                troughcolor=ui_bg,
+                bordercolor=ui_bg,
+                lightcolor=ui_surface_alt,
+                darkcolor=ui_surface_alt,
+                arrowcolor=ui_muted,
+                relief="flat",
+            )
+            style.map(
+                sb_style,
+                background=[("active", ui_border), ("pressed", ui_accent)],
+            )
+
+        # Non-ttk Tk widgets in editor
+        for tc in list(self._tab_canvases):
+            if tc.winfo_exists():
+                tc.configure(bg=ui_surface)
+        if self._notes_text is not None and self._notes_text.winfo_exists():
+            self._style_tk_text(self._notes_text, theme)
+        if self._events_listbox is not None and self._events_listbox.winfo_exists():
+            self._style_tk_listbox(self._events_listbox, theme)
+        if self._docs_listbox is not None and self._docs_listbox.winfo_exists():
+            self._style_tk_listbox(self._docs_listbox, theme)
+
+    def _style_tk_text(self, widget: tk.Text, theme: dict | None = None) -> None:
+        pal = self._ui_palette(theme or get_theme(self.theme_name.get()))
+        widget.configure(
+            bg=str(pal["entry_bg"]),
+            fg=str(pal["ui_text"]),
+            insertbackground=str(pal["ui_text"]),
+            selectbackground=str(pal["ui_accent"]),
+            selectforeground=str(pal["ui_accent_fg"]),
+            highlightbackground=str(pal["ui_border"]),
+            highlightcolor=str(pal["ui_accent"]),
+            highlightthickness=1,
+            relief=tk.FLAT,
+            bd=0,
+        )
+
+    def _style_tk_listbox(self, widget: tk.Listbox, theme: dict | None = None) -> None:
+        pal = self._ui_palette(theme or get_theme(self.theme_name.get()))
+        widget.configure(
+            bg=str(pal["entry_bg"]),
+            fg=str(pal["ui_text"]),
+            selectbackground=str(pal["ui_accent"]),
+            selectforeground=str(pal["ui_accent_fg"]),
+            highlightbackground=str(pal["ui_border"]),
+            highlightcolor=str(pal["ui_accent"]),
+            highlightthickness=1,
+            relief=tk.FLAT,
+            bd=0,
+        )
+
+    def _style_dialog(self, dlg: tk.Toplevel) -> None:
+        pal = self._ui_palette(get_theme(self.theme_name.get()))
+        dlg.configure(bg=str(pal["ui_bg"]))
 
     def _update_title(self) -> None:
         name = os.path.basename(self.current_file) if self.current_file else i18n.tr("new")
@@ -273,6 +621,7 @@ class StammbaumApp(tk.Tk):
         m_edit.add_command(label=i18n.tr("add_partner"), command=self.add_partner)
         m_edit.add_command(label=i18n.tr("add_child"), command=self.add_child)
         m_edit.add_command(label=i18n.tr("add_parent"), command=self.add_parent)
+        m_edit.add_command(label=i18n.tr("add_twin"), command=self.add_twin)
         m_edit.add_command(label=i18n.tr("set_parents"), command=self.open_set_parents_dialog)
         m_edit.add_separator()
         m_edit.add_command(label=i18n.tr("delete"), accelerator="Entf", command=self.delete_selected)
@@ -317,6 +666,7 @@ class StammbaumApp(tk.Tk):
         self.view_mode_var.set(self._view_label(self.view_mode_key))
         self._build_menu()
         self._build_ui()
+        self._apply_ui_theme(get_theme(self.theme_name.get()))
         self._bind_canvas()
         self._update_title()
         self.redraw(apply_first=False)
@@ -387,17 +737,18 @@ class StammbaumApp(tk.Tk):
         for w in self.winfo_children():
             if not isinstance(w, tk.Menu):
                 w.destroy()
+        self._tab_canvases = []
 
-        # Zweizeilige, übersichtliche Werkzeugleiste (passt auch bei 960 px Breite)
-        tb_wrap = ttk.Frame(self)
+        # Zweizeilige, moderne Werkzeugleiste (passt auch bei 960 px Breite)
+        tb_wrap = ttk.Frame(self, style="Toolbar.TFrame")
         tb_wrap.pack(side=tk.TOP, fill=tk.X)
 
-        tb1 = ttk.Frame(tb_wrap)
-        tb1.pack(side=tk.TOP, fill=tk.X, padx=4, pady=(4, 2))
-        tb2 = ttk.Frame(tb_wrap)
-        tb2.pack(side=tk.TOP, fill=tk.X, padx=4, pady=(0, 4))
+        tb1 = ttk.Frame(tb_wrap, style="Toolbar.TFrame")
+        tb1.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(6, 3))
+        tb2 = ttk.Frame(tb_wrap, style="Toolbar.TFrame")
+        tb2.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(0, 6))
 
-        def btn(parent, key: str, cmd, style: str = "TButton") -> ttk.Button:
+        def btn(parent, key: str, cmd, style: str = "Toolbar.TButton") -> ttk.Button:
             b = ttk.Button(parent, text=i18n.tr(key), command=cmd, style=style)
             b.pack(side=tk.LEFT, padx=2)
             return b
@@ -406,13 +757,13 @@ class StammbaumApp(tk.Tk):
         btn(tb1, "new", self.new_tree)
         btn(tb1, "open", self.open_file)
         btn(tb1, "save", self.save_file)
-        ttk.Separator(tb1, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6)
+        ttk.Separator(tb1, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6, pady=2)
         btn(tb1, "add_person", self.add_person)
         btn(tb1, "add_partner", self.add_partner)
         btn(tb1, "add_child", self.add_child)
         btn(tb1, "add_parent", self.add_parent)
         btn(tb1, "delete", self.delete_selected)
-        ttk.Separator(tb1, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6)
+        ttk.Separator(tb1, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6, pady=2)
         btn(tb1, "search", self.open_search)
         btn(tb1, "print_export", self.export_dialog, style="Accent.TButton")
 
@@ -427,9 +778,9 @@ class StammbaumApp(tk.Tk):
         ai_mb.pack(side=tk.LEFT, padx=2)
 
         # Zeile 2: Design + Hintergrund + Ansicht + Zoom
-        ttk.Label(tb2, text=i18n.tr("design")).pack(side=tk.LEFT, padx=(2, 2))
+        ttk.Label(tb2, text=i18n.tr("design"), style="Toolbar.TLabel").pack(side=tk.LEFT, padx=(2, 4))
         theme_box = ttk.Combobox(
-            tb2, textvariable=self.theme_name, values=list(THEMES), state="readonly", width=14
+            tb2, textvariable=self.theme_name, values=list(THEMES), state="readonly", width=15
         )
         theme_box.pack(side=tk.LEFT, padx=2)
         theme_box.bind("<<ComboboxSelected>>", lambda _e: self.apply_design())
@@ -437,8 +788,8 @@ class StammbaumApp(tk.Tk):
         btn(tb2, "bg_image", self.choose_bg_image)
         btn(tb2, "bg_reset", self.reset_bg)
 
-        ttk.Separator(tb2, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6)
-        ttk.Label(tb2, text=i18n.tr("view_label")).pack(side=tk.LEFT, padx=(2, 2))
+        ttk.Separator(tb2, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6, pady=2)
+        ttk.Label(tb2, text=i18n.tr("view_label"), style="Toolbar.TLabel").pack(side=tk.LEFT, padx=(2, 4))
         view_labels = [self._view_label(k) for k in VIEW_KEYS]
         self.view_mode_var.set(self._view_label(self.view_mode_key))
         view_box = ttk.Combobox(
@@ -447,11 +798,19 @@ class StammbaumApp(tk.Tk):
         view_box.pack(side=tk.LEFT, padx=2)
         view_box.bind("<<ComboboxSelected>>", self._on_view_mode_changed)
 
-        ttk.Separator(tb2, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6)
-        ttk.Button(tb2, text="−", width=3, command=lambda: self.zoom_step(1 / 1.15)).pack(side=tk.LEFT, padx=1)
-        ttk.Button(tb2, text="+", width=3, command=lambda: self.zoom_step(1.15)).pack(side=tk.LEFT, padx=1)
-        ttk.Button(tb2, text="100%", width=5, command=self.zoom_reset).pack(side=tk.LEFT, padx=1)
-        ttk.Button(tb2, text=i18n.tr("zoom_fit"), command=self.zoom_fit).pack(side=tk.LEFT, padx=2)
+        ttk.Separator(tb2, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6, pady=2)
+        ttk.Button(
+            tb2, text="−", width=3, style="Toolbar.TButton", command=lambda: self.zoom_step(1 / 1.15)
+        ).pack(side=tk.LEFT, padx=1)
+        ttk.Button(
+            tb2, text="+", width=3, style="Toolbar.TButton", command=lambda: self.zoom_step(1.15)
+        ).pack(side=tk.LEFT, padx=1)
+        ttk.Button(
+            tb2, text="100%", width=5, style="Toolbar.TButton", command=self.zoom_reset
+        ).pack(side=tk.LEFT, padx=1)
+        ttk.Button(
+            tb2, text=i18n.tr("zoom_fit"), style="Toolbar.TButton", command=self.zoom_fit
+        ).pack(side=tk.LEFT, padx=2)
 
         ttk.Separator(self, orient=tk.HORIZONTAL).pack(side=tk.TOP, fill=tk.X)
 
@@ -472,23 +831,25 @@ class StammbaumApp(tk.Tk):
         ybar.grid(row=0, column=1, sticky="ns")
         xbar.grid(row=1, column=0, sticky="ew")
 
-        self.legend_canvas = tk.Canvas(canvas_wrap, height=28, highlightthickness=0)
+        self.legend_canvas = tk.Canvas(canvas_wrap, height=30, highlightthickness=0)
         self.legend_canvas.grid(row=2, column=0, columnspan=2, sticky="ew")
 
         ttk.Separator(main, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y)
 
-        self.editor = ttk.Frame(main, width=365)
+        self.editor = ttk.Frame(main, width=385, style="Sidebar.TFrame")
         self.editor.pack(side=tk.RIGHT, fill=tk.Y)
         self.editor.pack_propagate(False)
         self._build_editor()
 
         # Statusleiste
-        status_bar = ttk.Frame(self)
+        status_bar = ttk.Frame(self, style="Status.TFrame")
         status_bar.pack(side=tk.BOTTOM, fill=tk.X)
         ttk.Separator(status_bar, orient=tk.HORIZONTAL).pack(side=tk.TOP, fill=tk.X)
-        self.status = ttk.Label(status_bar, text=i18n.tr("ready"), anchor=tk.W, padding=(8, 3))
+        self.status = ttk.Label(
+            status_bar, text=i18n.tr("ready"), anchor=tk.W, padding=(10, 4), style="Status.TLabel"
+        )
         self.status.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self.zoom_label = ttk.Label(status_bar, text="100 %", padding=(8, 3))
+        self.zoom_label = ttk.Label(status_bar, text="100 %", padding=(10, 4), style="Status.TLabel")
         self.zoom_label.pack(side=tk.RIGHT)
 
     def _on_view_mode_changed(self, _event=None) -> None:
@@ -504,26 +865,36 @@ class StammbaumApp(tk.Tk):
 
         for w in self.editor.winfo_children():
             w.destroy()
+        self._tab_canvases = []
         self._vars = {}
+        self._given_changed_var = None
+        self._surname_diff_var = None
         self._notes_text = None
         self._fam_vars = []
         self._events_listbox = None
         self._docs_listbox = None
         self._given_entry = None
 
+        theme = get_theme(self.theme_name.get())
         p = self.tree.get_person(self.selected_id) if self.selected_id else None
-        header = ttk.Frame(self.editor, padding=(10, 8, 10, 4))
+        header = ttk.Frame(self.editor, padding=(12, 10, 12, 6), style="Sidebar.TFrame")
         header.pack(side=tk.TOP, fill=tk.X)
-        ttk.Label(header, text=i18n.tr("edit_person"), font=("TkDefaultFont", 11, "bold")).pack(anchor=tk.W)
+        ttk.Label(header, text=i18n.tr("edit_person"), style="Heading.TLabel").pack(anchor=tk.W)
         if p is not None:
-            ttk.Label(header, text=p.full_name(), foreground="#555555").pack(anchor=tk.W)
+            ttk.Label(header, text=p.full_name(), style="Muted.TLabel").pack(anchor=tk.W, pady=(2, 0))
 
         if p is None:
-            ttk.Label(self.editor, text=i18n.tr("click_hint"), wraplength=320, padding=12).pack(pady=10)
+            ttk.Label(
+                self.editor,
+                text=i18n.tr("click_hint"),
+                wraplength=340,
+                padding=14,
+                style="Muted.TLabel",
+            ).pack(pady=12)
             return
 
         # Feste untere Aktionsleiste (immer sichtbar!)
-        footer = ttk.Frame(self.editor, padding=(10, 8))
+        footer = ttk.Frame(self.editor, padding=(12, 8), style="Sidebar.TFrame")
         footer.pack(side=tk.BOTTOM, fill=tk.X)
         ttk.Separator(footer, orient=tk.HORIZONTAL).pack(side=tk.TOP, fill=tk.X, pady=(0, 8))
         ttk.Button(
@@ -535,7 +906,7 @@ class StammbaumApp(tk.Tk):
 
         # Tabs: Person | Familie & Ereignisse | Foto & Dokumente
         nb = ttk.Notebook(self.editor)
-        nb.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=6, pady=4)
+        nb.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=8, pady=4)
         self._notebook = nb
 
         tab_person = self._make_scrollable_tab(nb, i18n.tr("tab_person"))
@@ -544,72 +915,150 @@ class StammbaumApp(tk.Tk):
 
         # --- Tab 1: Person ---
         def add_field(parent, label_key: str, key: str, value: str, row_idx: int) -> ttk.Entry:
-            ttk.Label(parent, text=i18n.tr(label_key)).grid(row=row_idx, column=0, sticky="w", padx=6, pady=(4, 0))
+            ttk.Label(parent, text=i18n.tr(label_key), style="Sidebar.TLabel").grid(
+                row=row_idx, column=0, sticky="w", padx=8, pady=(6, 0)
+            )
             var = tk.StringVar(value=value)
             ent = ttk.Entry(parent, textvariable=var)
-            ent.grid(row=row_idx + 1, column=0, sticky="ew", padx=6, pady=(1, 2))
+            ent.grid(row=row_idx + 1, column=0, sticky="ew", padx=8, pady=(2, 2))
             ent.bind("<Return>", lambda _e: self.apply_editor_and_commit())
             self._vars[key] = var
             return ent
 
         tab_person.columnconfigure(0, weight=1)
+        # 1. Rufname / Vorname
         self._given_entry = add_field(tab_person, "given_names", "given_names", p.given_names, 0)
-        add_field(tab_person, "birth_name", "birth_name", p.birth_name, 2)
-        add_field(tab_person, "surname", "surname", p.surname, 4)
+        # 2. Weitere Vornamen
+        add_field(tab_person, "middle_names", "middle_names", getattr(p, "middle_names", ""), 2)
+
+        # 3. Checkbox: Vorname wurde geändert -> dynamisches Feld Geburtsvorname
+        init_birth_given = getattr(p, "birth_given_names", "").strip()
+        self._given_changed_var = tk.BooleanVar(value=bool(init_birth_given))
+        self._vars["birth_given_names"] = tk.StringVar(value=init_birth_given)
+
+        birth_given_box = ttk.Frame(tab_person, style="Sidebar.TFrame")
+        birth_given_box.columnconfigure(0, weight=1)
+        ttk.Label(birth_given_box, text=i18n.tr("birth_given_names"), style="Muted.TLabel").grid(
+            row=0, column=0, sticky="w", pady=(2, 0)
+        )
+        bg_ent = ttk.Entry(birth_given_box, textvariable=self._vars["birth_given_names"])
+        bg_ent.grid(row=1, column=0, sticky="ew", pady=(2, 2))
+        bg_ent.bind("<Return>", lambda _e: self.apply_editor_and_commit())
+
+        def toggle_birth_given() -> None:
+            if self._given_changed_var and self._given_changed_var.get():
+                birth_given_box.grid(row=5, column=0, sticky="ew", padx=(18, 8), pady=(0, 4))
+            else:
+                birth_given_box.grid_remove()
+
+        ttk.Checkbutton(
+            tab_person,
+            text=i18n.tr("given_name_changed"),
+            variable=self._given_changed_var,
+            command=toggle_birth_given,
+        ).grid(row=4, column=0, sticky="w", padx=8, pady=(4, 2))
+        toggle_birth_given()
+
+        # 4. Geburtsname (Standard-Nachname) + Legacy-Kompatibilität
+        if not p.birth_name.strip() and p.surname.strip():
+            init_birth_name = p.surname.strip()
+            init_surname_diff = False
+            init_current_surname = ""
+        else:
+            init_birth_name = p.birth_name.strip()
+            init_surname_diff = bool(
+                p.surname.strip()
+                and (not init_birth_name or p.surname.strip() != init_birth_name)
+            )
+            init_current_surname = p.surname.strip() if init_surname_diff else ""
+
+        add_field(tab_person, "birth_name", "birth_name", init_birth_name, 6)
+
+        # 5. Checkbox: Aktueller Familienname abweichend -> dynamisches Feld Aktueller Familienname
+        self._surname_diff_var = tk.BooleanVar(value=init_surname_diff)
+        self._vars["surname"] = tk.StringVar(value=init_current_surname)
+
+        surname_box = ttk.Frame(tab_person, style="Sidebar.TFrame")
+        surname_box.columnconfigure(0, weight=1)
+        ttk.Label(surname_box, text=i18n.tr("surname"), style="Muted.TLabel").grid(
+            row=0, column=0, sticky="w", pady=(2, 0)
+        )
+        sn_ent = ttk.Entry(surname_box, textvariable=self._vars["surname"])
+        sn_ent.grid(row=1, column=0, sticky="ew", pady=(2, 2))
+        sn_ent.bind("<Return>", lambda _e: self.apply_editor_and_commit())
+
+        def toggle_surname_diff() -> None:
+            if self._surname_diff_var and self._surname_diff_var.get():
+                surname_box.grid(row=9, column=0, sticky="ew", padx=(18, 8), pady=(0, 4))
+            else:
+                surname_box.grid_remove()
+
+        ttk.Checkbutton(
+            tab_person,
+            text=i18n.tr("surname_changed"),
+            variable=self._surname_diff_var,
+            command=toggle_surname_diff,
+        ).grid(row=8, column=0, sticky="w", padx=8, pady=(4, 2))
+        toggle_surname_diff()
 
         # Titel + Spitzname nebeneinander
-        pair1 = ttk.Frame(tab_person)
-        pair1.grid(row=6, column=0, sticky="ew", padx=6, pady=(4, 2))
+        pair1 = ttk.Frame(tab_person, style="Sidebar.TFrame")
+        pair1.grid(row=10, column=0, sticky="ew", padx=8, pady=(6, 2))
         pair1.columnconfigure(0, weight=1)
         pair1.columnconfigure(1, weight=2)
-        ttk.Label(pair1, text=i18n.tr("title")).grid(row=0, column=0, sticky="w")
-        ttk.Label(pair1, text=i18n.tr("nickname")).grid(row=0, column=1, sticky="w", padx=(6, 0))
+        ttk.Label(pair1, text=i18n.tr("title"), style="Sidebar.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(pair1, text=i18n.tr("nickname"), style="Sidebar.TLabel").grid(row=0, column=1, sticky="w", padx=(6, 0))
         self._vars["title"] = tk.StringVar(value=p.title)
         self._vars["nickname"] = tk.StringVar(value=p.nickname)
-        ttk.Entry(pair1, textvariable=self._vars["title"]).grid(row=1, column=0, sticky="ew")
-        ttk.Entry(pair1, textvariable=self._vars["nickname"]).grid(row=1, column=1, sticky="ew", padx=(6, 0))
+        ttk.Entry(pair1, textvariable=self._vars["title"]).grid(row=1, column=0, sticky="ew", pady=(2, 0))
+        ttk.Entry(pair1, textvariable=self._vars["nickname"]).grid(row=1, column=1, sticky="ew", padx=(6, 0), pady=(2, 0))
 
         # Geschlecht (lokalisiert)
-        ttk.Label(tab_person, text=i18n.tr("gender")).grid(row=7, column=0, sticky="w", padx=6, pady=(4, 0))
+        ttk.Label(tab_person, text=i18n.tr("gender"), style="Sidebar.TLabel").grid(
+            row=11, column=0, sticky="w", padx=8, pady=(6, 0)
+        )
         self._vars["gender"] = tk.StringVar(value=self._gender_label(p.gender))
         ttk.Combobox(
             tab_person,
             textvariable=self._vars["gender"],
             state="readonly",
             values=[self._gender_label(k) for k in GENDER_KEYS],
-        ).grid(row=8, column=0, sticky="ew", padx=6, pady=(1, 2))
+        ).grid(row=12, column=0, sticky="ew", padx=8, pady=(2, 2))
 
         # Geburt: Datum + Ort
-        pair_b = ttk.Frame(tab_person)
-        pair_b.grid(row=9, column=0, sticky="ew", padx=6, pady=(4, 2))
+        pair_b = ttk.Frame(tab_person, style="Sidebar.TFrame")
+        pair_b.grid(row=13, column=0, sticky="ew", padx=8, pady=(6, 2))
         pair_b.columnconfigure(0, weight=1)
         pair_b.columnconfigure(1, weight=1)
-        ttk.Label(pair_b, text=i18n.tr("birth_date")).grid(row=0, column=0, sticky="w")
-        ttk.Label(pair_b, text=i18n.tr("birth_place")).grid(row=0, column=1, sticky="w", padx=(6, 0))
+        ttk.Label(pair_b, text=i18n.tr("birth_date"), style="Sidebar.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(pair_b, text=i18n.tr("birth_place"), style="Sidebar.TLabel").grid(row=0, column=1, sticky="w", padx=(6, 0))
         self._vars["birth_date"] = tk.StringVar(value=p.birth_date)
         self._vars["birth_place"] = tk.StringVar(value=p.birth_place)
-        ttk.Entry(pair_b, textvariable=self._vars["birth_date"]).grid(row=1, column=0, sticky="ew")
-        ttk.Entry(pair_b, textvariable=self._vars["birth_place"]).grid(row=1, column=1, sticky="ew", padx=(6, 0))
+        ttk.Entry(pair_b, textvariable=self._vars["birth_date"]).grid(row=1, column=0, sticky="ew", pady=(2, 0))
+        ttk.Entry(pair_b, textvariable=self._vars["birth_place"]).grid(row=1, column=1, sticky="ew", padx=(6, 0), pady=(2, 0))
 
         # Tod: Datum + Ort
-        pair_d = ttk.Frame(tab_person)
-        pair_d.grid(row=10, column=0, sticky="ew", padx=6, pady=(4, 2))
+        pair_d = ttk.Frame(tab_person, style="Sidebar.TFrame")
+        pair_d.grid(row=14, column=0, sticky="ew", padx=8, pady=(6, 2))
         pair_d.columnconfigure(0, weight=1)
         pair_d.columnconfigure(1, weight=1)
-        ttk.Label(pair_d, text=i18n.tr("death_date")).grid(row=0, column=0, sticky="w")
-        ttk.Label(pair_d, text=i18n.tr("death_place")).grid(row=0, column=1, sticky="w", padx=(6, 0))
+        ttk.Label(pair_d, text=i18n.tr("death_date"), style="Sidebar.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(pair_d, text=i18n.tr("death_place"), style="Sidebar.TLabel").grid(row=0, column=1, sticky="w", padx=(6, 0))
         self._vars["death_date"] = tk.StringVar(value=p.death_date)
         self._vars["death_place"] = tk.StringVar(value=p.death_place)
-        ttk.Entry(pair_d, textvariable=self._vars["death_date"]).grid(row=1, column=0, sticky="ew")
-        ttk.Entry(pair_d, textvariable=self._vars["death_place"]).grid(row=1, column=1, sticky="ew", padx=(6, 0))
+        ttk.Entry(pair_d, textvariable=self._vars["death_date"]).grid(row=1, column=0, sticky="ew", pady=(2, 0))
+        ttk.Entry(pair_d, textvariable=self._vars["death_place"]).grid(row=1, column=1, sticky="ew", padx=(6, 0), pady=(2, 0))
 
         # Notizen (korrektes tk.Text ohne textvariable!)
-        ttk.Label(tab_person, text=i18n.tr("notes")).grid(row=11, column=0, sticky="w", padx=6, pady=(6, 0))
-        notes_frame = ttk.Frame(tab_person)
-        notes_frame.grid(row=12, column=0, sticky="ew", padx=6, pady=(2, 8))
+        ttk.Label(tab_person, text=i18n.tr("notes"), style="Sidebar.TLabel").grid(
+            row=15, column=0, sticky="w", padx=8, pady=(8, 0)
+        )
+        notes_frame = ttk.Frame(tab_person, style="Sidebar.TFrame")
+        notes_frame.grid(row=16, column=0, sticky="ew", padx=8, pady=(2, 10))
         notes_frame.columnconfigure(0, weight=1)
-        self._notes_text = tk.Text(notes_frame, height=5, wrap=tk.WORD, font=("TkDefaultFont", 9))
+        self._notes_text = tk.Text(notes_frame, height=5, wrap=tk.WORD, font=(UI_FONT, 9))
         self._notes_text.insert("1.0", p.notes)
+        self._style_tk_text(self._notes_text, theme)
         notes_sb = ttk.Scrollbar(notes_frame, orient=tk.VERTICAL, command=self._notes_text.yview)
         self._notes_text.configure(yscrollcommand=notes_sb.set)
         self._notes_text.grid(row=0, column=0, sticky="ew")
@@ -619,10 +1068,10 @@ class StammbaumApp(tk.Tk):
         tab_family.columnconfigure(0, weight=1)
 
         # Eltern-Bereich
-        ttk.Label(tab_family, text=i18n.tr("parents"), style="Section.TLabel").pack(anchor=tk.W, padx=6, pady=(6, 2))
+        ttk.Label(tab_family, text=i18n.tr("parents"), style="Section.TLabel").pack(anchor=tk.W, padx=8, pady=(8, 3))
         parent_fams = self.tree.parent_families(p.id)
         if not parent_fams:
-            ttk.Label(tab_family, text=i18n.tr("no_parents"), foreground="#666666").pack(anchor=tk.W, padx=10, pady=2)
+            ttk.Label(tab_family, text=i18n.tr("no_parents"), style="Muted.TLabel").pack(anchor=tk.W, padx=10, pady=2)
         else:
             for pfam in parent_fams:
                 pnames = [
@@ -637,39 +1086,62 @@ class StammbaumApp(tk.Tk):
                 ttk.Label(
                     tab_family,
                     text=f"{summary}\n({crel_lbl} · {rel_lbl})",
-                    wraplength=310,
+                    wraplength=320,
+                    style="Sidebar.TLabel",
                 ).pack(anchor=tk.W, padx=10, pady=(1, 3))
-        ttk.Button(
-            tab_family, text=i18n.tr("set_parents"), command=self.open_set_parents_dialog
-        ).pack(fill=tk.X, padx=6, pady=(2, 4))
 
-        ttk.Separator(tab_family, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=6, pady=6)
+        twins = self.tree.twins_of(p.id)
+        if twins:
+            twin_names = ", ".join(tp.full_name() for tp in twins)
+            ttk.Label(
+                tab_family,
+                text=f"⋀ {twin_names}",
+                wraplength=320,
+                style="Muted.TLabel",
+            ).pack(anchor=tk.W, padx=10, pady=(0, 3))
+
+        parent_btns = ttk.Frame(tab_family, style="Sidebar.TFrame")
+        parent_btns.pack(fill=tk.X, padx=8, pady=(3, 4))
+        ttk.Button(
+            parent_btns, text=i18n.tr("set_parents"), command=self.open_set_parents_dialog
+        ).pack(fill=tk.X, pady=(0, 4))
+        ttk.Button(
+            parent_btns, text=i18n.tr("add_twin"), command=self.add_twin
+        ).pack(fill=tk.X)
+
+        ttk.Separator(tab_family, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=8, pady=8)
 
         # Partnerschaften / Ehen
-        ttk.Label(tab_family, text=i18n.tr("families"), style="Section.TLabel").pack(anchor=tk.W, padx=6, pady=(2, 4))
-        rel_link_btns = ttk.Frame(tab_family)
-        rel_link_btns.pack(fill=tk.X, padx=6, pady=(0, 4))
+        ttk.Label(tab_family, text=i18n.tr("families"), style="Section.TLabel").pack(anchor=tk.W, padx=8, pady=(2, 4))
+        rel_link_btns = ttk.Frame(tab_family, style="Sidebar.TFrame")
+        rel_link_btns.pack(fill=tk.X, padx=8, pady=(0, 6))
+        ttk.Button(
+            rel_link_btns,
+            text=i18n.tr("add_another_partner"),
+            command=lambda: self.add_partner(new_family=True),
+        ).pack(fill=tk.X, pady=(0, 4))
         ttk.Button(
             rel_link_btns, text=i18n.tr("link_partner"), command=self.open_link_partner_dialog
-        ).pack(fill=tk.X, pady=(0, 3))
+        ).pack(fill=tk.X, pady=(0, 4))
         ttk.Button(
             rel_link_btns, text=i18n.tr("link_existing_child"), command=self.open_link_existing_child_dialog
         ).pack(fill=tk.X)
 
         fams = self.tree.partner_families(p.id)
         if not fams:
-            ttk.Label(tab_family, text=i18n.tr("no_families"), foreground="#666666").pack(anchor=tk.W, padx=10, pady=4)
+            ttk.Label(tab_family, text=i18n.tr("no_families"), style="Muted.TLabel").pack(anchor=tk.W, padx=10, pady=4)
         else:
             rel_values = [self._relation_label(k) for k in RELATION_TYPES]
-            for fam in fams:
+            for idx, fam in enumerate(fams, start=1):
                 others = [
                     self.tree.persons[oid].full_name()
                     for oid in fam.partner_ids
                     if oid != p.id and oid in self.tree.persons
                 ]
-                title_txt = " & ".join(others) if others else "(Einzel-Elternteil)"
-                box = ttk.LabelFrame(tab_family, text=title_txt, padding=6)
-                box.pack(fill=tk.X, padx=6, pady=4)
+                partner_name = " & ".join(others) if others else i18n.tr("single_parent_label")
+                title_txt = i18n.tr("partnership_numbered").format(n=idx, name=partner_name)
+                box = ttk.LabelFrame(tab_family, text=title_txt, padding=8)
+                box.pack(fill=tk.X, padx=8, pady=5)
                 box.columnconfigure(0, weight=1)
                 box.columnconfigure(1, weight=1)
 
@@ -684,20 +1156,32 @@ class StammbaumApp(tk.Tk):
                 }
                 self._fam_vars.append((fam.id, fvars))
 
-                ttk.Label(box, text=i18n.tr("relation_type")).grid(row=0, column=0, columnspan=2, sticky="w")
+                ttk.Label(box, text=i18n.tr("relation_type"), style="Sidebar.TLabel").grid(
+                    row=0, column=0, columnspan=2, sticky="w"
+                )
                 ttk.Combobox(
                     box, textvariable=fvars["relation_type"], values=rel_values, state="readonly"
-                ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(1, 4))
+                ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 5))
 
-                ttk.Label(box, text=i18n.tr("marriage_date")).grid(row=2, column=0, sticky="w")
-                ttk.Label(box, text=i18n.tr("marriage_place")).grid(row=2, column=1, sticky="w", padx=(6, 0))
-                ttk.Entry(box, textvariable=fvars["marriage_date"]).grid(row=3, column=0, sticky="ew")
-                ttk.Entry(box, textvariable=fvars["marriage_place"]).grid(row=3, column=1, sticky="ew", padx=(6, 0))
+                ttk.Label(box, text=i18n.tr("marriage_date"), style="Sidebar.TLabel").grid(row=2, column=0, sticky="w")
+                ttk.Label(box, text=i18n.tr("marriage_place"), style="Sidebar.TLabel").grid(
+                    row=2, column=1, sticky="w", padx=(6, 0)
+                )
+                ttk.Entry(box, textvariable=fvars["marriage_date"]).grid(row=3, column=0, sticky="ew", pady=(1, 0))
+                ttk.Entry(box, textvariable=fvars["marriage_place"]).grid(
+                    row=3, column=1, sticky="ew", padx=(6, 0), pady=(1, 0)
+                )
 
-                ttk.Label(box, text=i18n.tr("divorce_date")).grid(row=4, column=0, sticky="w", pady=(4, 0))
-                ttk.Label(box, text=i18n.tr("divorce_place")).grid(row=4, column=1, sticky="w", padx=(6, 0), pady=(4, 0))
-                ttk.Entry(box, textvariable=fvars["divorce_date"]).grid(row=5, column=0, sticky="ew")
-                ttk.Entry(box, textvariable=fvars["divorce_place"]).grid(row=5, column=1, sticky="ew", padx=(6, 0))
+                ttk.Label(box, text=i18n.tr("divorce_date"), style="Sidebar.TLabel").grid(
+                    row=4, column=0, sticky="w", pady=(5, 0)
+                )
+                ttk.Label(box, text=i18n.tr("divorce_place"), style="Sidebar.TLabel").grid(
+                    row=4, column=1, sticky="w", padx=(6, 0), pady=(5, 0)
+                )
+                ttk.Entry(box, textvariable=fvars["divorce_date"]).grid(row=5, column=0, sticky="ew", pady=(1, 0))
+                ttk.Entry(box, textvariable=fvars["divorce_place"]).grid(
+                    row=5, column=1, sticky="ew", padx=(6, 0), pady=(1, 0)
+                )
 
                 if fam.child_ids:
                     c_labels = []
@@ -710,15 +1194,31 @@ class StammbaumApp(tk.Tk):
                     if c_labels:
                         ttk.Label(
                             box,
-                            text="Kinder: " + ", ".join(c_labels),
-                            foreground="#555555",
-                            wraplength=290,
-                        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(4, 0))
+                            text=f"{i18n.tr('children_label')} " + ", ".join(c_labels),
+                            style="Muted.TLabel",
+                            wraplength=300,
+                        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
-        ttk.Separator(tab_family, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=6, pady=8)
-        ttk.Label(tab_family, text=i18n.tr("events"), style="Section.TLabel").pack(anchor=tk.W, padx=6, pady=(0, 4))
-        self._events_listbox = tk.Listbox(tab_family, height=7)
-        self._events_listbox.pack(fill=tk.X, padx=6, pady=(0, 4))
+                # Aktionsleiste pro Partnerschaft: + Kind & Zwillinge…
+                fam_actions = ttk.Frame(box, style="Sidebar.TFrame")
+                fam_actions.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+                ttk.Button(
+                    fam_actions,
+                    text=i18n.tr("add_child_short"),
+                    command=lambda fid=fam.id: self.add_child(fam_id=fid),
+                ).pack(side=tk.LEFT)
+                if len(fam.child_ids) >= 2:
+                    ttk.Button(
+                        fam_actions,
+                        text=i18n.tr("twins_btn"),
+                        command=lambda fid=fam.id: self.open_twins_dialog(fid),
+                    ).pack(side=tk.LEFT, padx=(6, 0))
+
+        ttk.Separator(tab_family, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=8, pady=8)
+        ttk.Label(tab_family, text=i18n.tr("events"), style="Section.TLabel").pack(anchor=tk.W, padx=8, pady=(0, 4))
+        self._events_listbox = tk.Listbox(tab_family, height=7, font=(UI_FONT, 9))
+        self._style_tk_listbox(self._events_listbox, theme)
+        self._events_listbox.pack(fill=tk.X, padx=8, pady=(0, 5))
         for ev in p.events:
             parts = [ev.kind]
             if ev.date:
@@ -729,38 +1229,39 @@ class StammbaumApp(tk.Tk):
                 parts.append(f"– {ev.note}")
             self._events_listbox.insert(tk.END, " ".join(parts))
 
-        ev_btns = ttk.Frame(tab_family)
-        ev_btns.pack(fill=tk.X, padx=6, pady=2)
+        ev_btns = ttk.Frame(tab_family, style="Sidebar.TFrame")
+        ev_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
         ttk.Button(ev_btns, text=i18n.tr("add_event"), command=self.add_event).pack(side=tk.LEFT)
         ttk.Button(ev_btns, text=i18n.tr("remove_event"), command=self.remove_event).pack(side=tk.LEFT, padx=6)
 
         # --- Tab 3: Foto & Dokumente ---
-        ttk.Label(tab_media, text=i18n.tr("photo"), style="Section.TLabel").pack(anchor=tk.W, padx=6, pady=(6, 4))
-        preview_frame = ttk.Frame(tab_media)
-        preview_frame.pack(fill=tk.X, padx=6, pady=4)
+        ttk.Label(tab_media, text=i18n.tr("photo"), style="Section.TLabel").pack(anchor=tk.W, padx=8, pady=(8, 4))
+        preview_frame = ttk.Frame(tab_media, style="Sidebar.TFrame")
+        preview_frame.pack(fill=tk.X, padx=8, pady=4)
         self._editor_photo_ref = _load_tk_image(p.photo, 128, 128) if p.photo else None
         if self._editor_photo_ref is not None:
-            ttk.Label(preview_frame, image=self._editor_photo_ref, relief=tk.SOLID).pack(pady=4)
+            ttk.Label(preview_frame, image=self._editor_photo_ref, relief=tk.SOLID, style="Sidebar.TLabel").pack(pady=4)
         else:
-            ttk.Label(preview_frame, text=i18n.tr("no_photo"), foreground="#777777").pack(pady=10)
+            ttk.Label(preview_frame, text=i18n.tr("no_photo"), style="Muted.TLabel").pack(pady=10)
 
         self._vars["photo"] = tk.StringVar(value=p.photo)
-        ttk.Entry(tab_media, textvariable=self._vars["photo"]).pack(fill=tk.X, padx=6, pady=(0, 4))
-        photo_btns = ttk.Frame(tab_media)
-        photo_btns.pack(fill=tk.X, padx=6, pady=(0, 8))
+        ttk.Entry(tab_media, textvariable=self._vars["photo"]).pack(fill=tk.X, padx=8, pady=(0, 5))
+        photo_btns = ttk.Frame(tab_media, style="Sidebar.TFrame")
+        photo_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
         ttk.Button(photo_btns, text=i18n.tr("choose_photo"), command=self.choose_photo).pack(side=tk.LEFT)
         ttk.Button(photo_btns, text=i18n.tr("clear_photo"), command=self.clear_photo).pack(side=tk.LEFT, padx=6)
 
-        ttk.Separator(tab_media, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=6, pady=6)
-        ttk.Label(tab_media, text=i18n.tr("documents"), style="Section.TLabel").pack(anchor=tk.W, padx=6, pady=(0, 4))
-        self._docs_listbox = tk.Listbox(tab_media, height=7)
-        self._docs_listbox.pack(fill=tk.X, padx=6, pady=(0, 4))
+        ttk.Separator(tab_media, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=8, pady=6)
+        ttk.Label(tab_media, text=i18n.tr("documents"), style="Section.TLabel").pack(anchor=tk.W, padx=8, pady=(0, 4))
+        self._docs_listbox = tk.Listbox(tab_media, height=7, font=(UI_FONT, 9))
+        self._style_tk_listbox(self._docs_listbox, theme)
+        self._docs_listbox.pack(fill=tk.X, padx=8, pady=(0, 5))
         for doc in p.documents:
             self._docs_listbox.insert(tk.END, os.path.basename(doc) or doc)
         self._docs_listbox.bind("<Double-Button-1>", lambda _e: self.open_selected_document())
 
-        doc_btns = ttk.Frame(tab_media)
-        doc_btns.pack(fill=tk.X, padx=6, pady=2)
+        doc_btns = ttk.Frame(tab_media, style="Sidebar.TFrame")
+        doc_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
         ttk.Button(doc_btns, text=i18n.tr("add_document"), command=self.add_document).pack(side=tk.LEFT)
         ttk.Button(doc_btns, text=i18n.tr("open_document"), command=self.open_selected_document).pack(side=tk.LEFT, padx=4)
         ttk.Button(doc_btns, text=i18n.tr("remove_document"), command=self.remove_document).pack(side=tk.LEFT)
@@ -769,11 +1270,14 @@ class StammbaumApp(tk.Tk):
             nb.select(self._active_tab)
 
     def _make_scrollable_tab(self, nb: ttk.Notebook, title: str) -> ttk.Frame:
-        outer = ttk.Frame(nb)
+        theme = get_theme(self.theme_name.get())
+        pal = self._ui_palette(theme)
+        outer = ttk.Frame(nb, style="Sidebar.TFrame")
         nb.add(outer, text=title)
-        c = tk.Canvas(outer, highlightthickness=0)
+        c = tk.Canvas(outer, highlightthickness=0, bg=str(pal["ui_surface"]))
+        self._tab_canvases.append(c)
         sb = ttk.Scrollbar(outer, orient=tk.VERTICAL, command=c.yview)
-        inner = ttk.Frame(c)
+        inner = ttk.Frame(c, style="Sidebar.TFrame")
         win_id = c.create_window((0, 0), window=inner, anchor="nw")
         c.configure(yscrollcommand=sb.set)
         c.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -855,6 +1359,7 @@ class StammbaumApp(tk.Tk):
         menu.add_command(label=i18n.tr("add_partner"), command=self.add_partner)
         menu.add_command(label=i18n.tr("add_child"), command=self.add_child)
         menu.add_command(label=i18n.tr("add_parent"), command=self.add_parent)
+        menu.add_command(label=i18n.tr("add_twin"), command=self.add_twin)
         menu.add_command(label=i18n.tr("set_parents"), command=self.open_set_parents_dialog)
         menu.add_separator()
         menu.add_command(label=i18n.tr("ctx_descendants"), command=lambda: self._set_view_mode("descendants"))
@@ -1009,6 +1514,7 @@ class StammbaumApp(tk.Tk):
             self.scale = 1.0
             self.zoom_label.configure(text="100 %")
             self._update_title()
+            self._apply_ui_theme(get_theme(self.theme_name.get()))
             self._build_editor()
             self.redraw(apply_first=False)
             self.set_status(f"{i18n.tr('loaded')}: {os.path.basename(path)}")
@@ -1172,24 +1678,209 @@ class StammbaumApp(tk.Tk):
             self.tree.root_ids = [p.id]
         self.select_person(p.id, center=True)
 
-    def add_partner(self) -> None:
+    def add_partner(self, new_family: bool = False) -> None:
         p = self._selected_or_root()
         if not p:
             return
         self.apply_editor_safely()
         self._push_undo()
         default_gender = "f" if p.gender == "m" else ("m" if p.gender == "f" else "d")
-        partner, _fam = self.tree.add_partner(p.id, Person(gender=default_gender, surname=p.surname))
+        partner, _fam = self.tree.add_partner(
+            p.id,
+            Person(gender=default_gender, surname=p.effective_surname()),
+            with_children=not new_family,
+        )
         self.select_person(partner.id, center=True)
 
-    def add_child(self) -> None:
+    def _choose_partnership_for_child(self, p: Person, fams: list) -> tuple[bool, str | None]:
+        """Modaler Auswahldialog bei >= 2 Partnerschaften.
+
+        Rückgabe: (confirmed, fam_id_or_None_for_single_parent).
+        """
+        dlg = tk.Toplevel(self)
+        dlg.title(i18n.tr("choose_partnership_title"))
+        dlg.geometry("460x300")
+        dlg.transient(self)
+        dlg.grab_set()
+        self._style_dialog(dlg)
+
+        ttk.Label(
+            dlg,
+            text=i18n.tr("choose_partnership_hint"),
+            wraplength=420,
+            padding=(14, 12, 14, 6),
+        ).pack(anchor=tk.W)
+
+        choice_var = tk.StringVar(value=fams[0].id)
+        opts_frame = ttk.Frame(dlg, padding=(16, 4, 16, 6))
+        opts_frame.pack(fill=tk.BOTH, expand=True)
+
+        for idx, fam in enumerate(fams, start=1):
+            others = [
+                self.tree.persons[oid].full_name()
+                for oid in fam.partner_ids
+                if oid != p.id and oid in self.tree.persons
+            ]
+            partner_name = " & ".join(others) if others else i18n.tr("single_parent_label")
+            rel_lbl = self._relation_label(getattr(fam, "relation_type", "married"))
+            yr = fam.marriage_date.strip()
+            meta = f"{rel_lbl} {yr}".strip() if yr else rel_lbl
+            label = f"{i18n.tr('partnership_numbered').format(n=idx, name=partner_name)} ({meta})"
+            ttk.Radiobutton(
+                opts_frame, text=label, variable=choice_var, value=fam.id
+            ).pack(anchor=tk.W, pady=3)
+
+        ttk.Radiobutton(
+            opts_frame,
+            text=i18n.tr("single_parent_only"),
+            variable=choice_var,
+            value="__SINGLE__",
+        ).pack(anchor=tk.W, pady=(6, 3))
+
+        result: dict[str, object] = {"ok": False, "fam_id": None}
+
+        def confirm() -> None:
+            val = choice_var.get()
+            result["ok"] = True
+            result["fam_id"] = None if val == "__SINGLE__" else val
+            dlg.destroy()
+
+        btns = ttk.Frame(dlg, padding=(14, 10))
+        btns.pack(fill=tk.X)
+        ttk.Button(btns, text=i18n.tr("apply"), command=confirm, style="Accent.TButton").pack(
+            side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 6)
+        )
+        ttk.Button(btns, text=i18n.tr("cancel"), command=dlg.destroy).pack(
+            side=tk.LEFT, expand=True, fill=tk.X
+        )
+
+        self.wait_window(dlg)
+        return bool(result["ok"]), result["fam_id"]  # type: ignore[return-value]
+
+    def add_child(self, fam_id: str | None = None) -> None:
+        p = self._selected_or_root()
+        if not p:
+            return
+        self.apply_editor_safely()
+
+        target_fam_id = fam_id
+        force_single = False
+        if target_fam_id is None:
+            fams = self.tree.partner_families(p.id)
+            if len(fams) >= 2:
+                ok, chosen = self._choose_partnership_for_child(p, fams)
+                if not ok:
+                    return
+                if chosen is None:
+                    force_single = True
+                else:
+                    target_fam_id = chosen
+
+        self._push_undo()
+        child_obj = Person(birth_name=p.effective_surname())
+        if force_single:
+            new_fam = self.tree.add_family()
+            new_fam.partner_ids = [p.id]
+            target_fam_id = new_fam.id
+        child, _fam = self.tree.add_child(p.id, child_obj, fam_id=target_fam_id)
+        self.select_person(child.id, center=True)
+
+    def add_twin(self) -> None:
         p = self._selected_or_root()
         if not p:
             return
         self.apply_editor_safely()
         self._push_undo()
-        child, _fam = self.tree.add_child(p.id, Person(surname=p.surname or p.birth_name))
-        self.select_person(child.id, center=True)
+        twin, _fam = self.tree.add_twin(p.id)
+        self.select_person(twin.id, center=True)
+
+    def open_twins_dialog(self, fam_id: str) -> None:
+        fam = self.tree.families.get(fam_id)
+        if fam is None or len(fam.child_ids) < 2:
+            return
+        self.apply_editor_safely()
+
+        dlg = tk.Toplevel(self)
+        dlg.title(i18n.tr("twins_dialog_title"))
+        dlg.geometry("420x340")
+        dlg.transient(self)
+        dlg.grab_set()
+        self._style_dialog(dlg)
+
+        ttk.Label(
+            dlg,
+            text=i18n.tr("twins_dialog_hint"),
+            wraplength=390,
+            padding=(14, 12, 14, 6),
+        ).pack(anchor=tk.W)
+
+        existing_groups = getattr(fam, "twin_groups", []) or []
+        if existing_groups:
+            grp_texts = []
+            for grp in existing_groups:
+                names = [
+                    self.tree.persons[cid].full_name()
+                    for cid in grp
+                    if cid in self.tree.persons
+                ]
+                if names:
+                    grp_texts.append("⋀ " + ", ".join(names))
+            if grp_texts:
+                ttk.Label(
+                    dlg,
+                    text=f"{i18n.tr('twins_current')} " + " · ".join(grp_texts),
+                    wraplength=390,
+                    padding=(14, 0, 14, 6),
+                ).pack(anchor=tk.W)
+
+        first_group_set = set(existing_groups[0]) if existing_groups else set()
+        checks_frame = ttk.Frame(dlg, padding=(16, 4, 16, 6), style="Sidebar.TFrame")
+        checks_frame.pack(fill=tk.BOTH, expand=True, padx=14, pady=4)
+
+        child_vars: list[tuple[str, tk.BooleanVar]] = []
+        for cid in fam.child_ids:
+            cp = self.tree.persons.get(cid)
+            if not cp:
+                continue
+            var = tk.BooleanVar(value=(cid in first_group_set))
+            child_vars.append((cid, var))
+            span = f" ({cp.life_span()})" if cp.birth_date else ""
+            ttk.Checkbutton(
+                checks_frame,
+                text=f"{cp.full_name()}{span}",
+                variable=var,
+            ).pack(anchor=tk.W, pady=2)
+
+        def do_mark() -> None:
+            chosen = [cid for cid, var in child_vars if var.get()]
+            if len(chosen) < 2:
+                messagebox.showwarning("Hinweis", i18n.tr("twins_min_two"), parent=dlg)
+                return
+            self._push_undo()
+            self.tree.set_twin_group(fam.id, chosen)
+            dlg.destroy()
+            self._build_editor()
+            self.redraw(apply_first=False)
+
+        def do_clear() -> None:
+            chosen = [cid for cid, var in child_vars if var.get()]
+            targets = chosen if chosen else [cid for cid, _ in child_vars]
+            self._push_undo()
+            for cid in targets:
+                self.tree.remove_from_twins(cid)
+            dlg.destroy()
+            self._build_editor()
+            self.redraw(apply_first=False)
+
+        btns = ttk.Frame(dlg, padding=(14, 10))
+        btns.pack(fill=tk.X)
+        ttk.Button(btns, text=i18n.tr("twins_mark_btn"), command=do_mark, style="Accent.TButton").pack(
+            side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 6)
+        )
+        ttk.Button(btns, text=i18n.tr("twins_clear_btn"), command=do_clear).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        ttk.Button(btns, text=i18n.tr("cancel"), command=dlg.destroy).pack(side=tk.LEFT)
 
     def add_parent(self) -> None:
         p = self._selected_or_root()
@@ -1200,7 +1891,7 @@ class StammbaumApp(tk.Tk):
         existing = self.tree.parents(p.id)
         default_gender = "f" if any(ep.gender == "m" for ep in existing) else "m"
         parent, _fam = self.tree.add_parent(
-            p.id, Person(gender=default_gender, surname=p.birth_name or p.surname)
+            p.id, Person(gender=default_gender, birth_name=p.birth_name or p.surname)
         )
         self.select_person(parent.id, center=True)
 
@@ -1284,6 +1975,7 @@ class StammbaumApp(tk.Tk):
         dlg.geometry("360x260")
         dlg.transient(self)
         dlg.grab_set()
+        self._style_dialog(dlg)
 
         kind_var = tk.StringVar(value="Hochzeit")
         date_var = tk.StringVar()
@@ -1331,8 +2023,19 @@ class StammbaumApp(tk.Tk):
             return
         v = self._vars
         p.given_names = v["given_names"].get().strip()
+        if "middle_names" in v:
+            p.middle_names = v["middle_names"].get().strip()
+        if self._given_changed_var is not None and not self._given_changed_var.get():
+            p.birth_given_names = ""
+        elif "birth_given_names" in v:
+            p.birth_given_names = v["birth_given_names"].get().strip()
+
         p.birth_name = v["birth_name"].get().strip()
-        p.surname = v["surname"].get().strip()
+        if self._surname_diff_var is not None and not self._surname_diff_var.get():
+            p.surname = ""
+        else:
+            p.surname = v["surname"].get().strip()
+
         p.title = v["title"].get().strip()
         p.nickname = v["nickname"].get().strip()
         p.gender = self._gender_key_from_label(v["gender"].get())
@@ -2103,6 +2806,7 @@ class StammbaumApp(tk.Tk):
         theme = get_theme(self.theme_name.get())
         self.bg_color.set(theme["bg"])
         self.bg_image = None
+        self._apply_ui_theme(theme)
         self.redraw(apply_first=False)
 
     def choose_bg_color(self) -> None:
@@ -2136,6 +2840,7 @@ class StammbaumApp(tk.Tk):
         dlg.geometry("460x500")
         dlg.transient(self)
         dlg.grab_set()
+        self._style_dialog(dlg)
 
         pad = {"padx": 14, "pady": (8, 0)}
 
@@ -2309,7 +3014,7 @@ class StammbaumApp(tk.Tk):
 
         self._origin = (0.0, 0.0)
 
-        # 1. Verbindungslinien (mit Stil, Farbe & Pill-Badges)
+        # 1. Verbindungslinien (mit Stil, Farbe, Zwilling-Chevron & Pill-Badges)
         for e in self._layout.edges:
             self._draw_edge(e, theme)
 
@@ -2340,7 +3045,7 @@ class StammbaumApp(tk.Tk):
     def _draw_edge(self, e, theme: dict) -> None:
         style = getattr(e, "style", "solid") or "solid"
         color = self._edge_color(e, theme)
-        lw = 2.4 if e.kind == "couple" else 1.8
+        lw = 2.4 if e.kind == "couple" else (2.0 if e.kind == "twin" else 1.8)
 
         if style == "double":
             dx = e.x2 - e.x1
@@ -2370,18 +3075,26 @@ class StammbaumApp(tk.Tk):
             self.canvas.create_line(e.x1, e.y1, e.x2, e.y2, **kwargs)
 
         if e.label:
-            mx = (e.x1 + e.x2) / 2.0
-            my = (e.y1 + e.y2) / 2.0 - 13.0 if e.kind == "couple" else (e.y1 + e.y2) / 2.0
+            if e.kind == "twin":
+                mx, my = e.x1, e.y1
+                pill_outline = theme.get("accent", color)
+                txt_fill = theme.get("accent", theme["text"])
+                font_spec = (UI_FONT, 7, "bold")
+            else:
+                mx = (e.x1 + e.x2) / 2.0
+                my = (e.y1 + e.y2) / 2.0 - 13.0 if e.kind == "couple" else (e.y1 + e.y2) / 2.0
+                pill_outline = color
+                txt_fill = color if e.kind == "couple" else theme["subtext"]
+                font_spec = (UI_FONT, 8, "bold") if e.kind == "couple" else (UI_FONT, 7)
+
             pill_w = max(24.0, len(e.label) * 6.4 + 12.0)
             pill_h = 16.0
             pill_fill = theme.get("box_fill", "#ffffff")
             self.canvas.create_rectangle(
                 mx - pill_w / 2.0, my - pill_h / 2.0,
                 mx + pill_w / 2.0, my + pill_h / 2.0,
-                fill=pill_fill, outline=color, width=1.1, tags=("tree",),
+                fill=pill_fill, outline=pill_outline, width=1.1, tags=("tree",),
             )
-            txt_fill = color if e.kind == "couple" else theme["subtext"]
-            font_spec = ("TkDefaultFont", 8, "bold") if e.kind == "couple" else ("TkDefaultFont", 7)
             self.canvas.create_text(
                 mx, my, text=e.label, fill=txt_fill, font=font_spec, tags=("tree",),
             )
@@ -2391,9 +3104,11 @@ class StammbaumApp(tk.Tk):
             return
         lc = self.legend_canvas
         lc.delete("all")
-        bg = theme.get("header_bg", theme["bg"])
+        bg = theme.get("ui_surface_alt", theme.get("header_bg", theme["bg"]))
+        border_col = theme.get("ui_border", theme["line"])
+        text_col = theme.get("ui_text", theme["text"])
         lc.configure(bg=bg)
-        lc.create_line(0, 0, 2400, 0, fill=theme["line"], width=1)
+        lc.create_line(0, 0, 2400, 0, fill=border_col, width=1)
 
         items = [
             (i18n.tr("legend_married"), "solid", theme.get("couple_married", theme["accent"])),
@@ -2401,13 +3116,17 @@ class StammbaumApp(tk.Tk):
             (i18n.tr("legend_partnership"), "double", theme.get("couple_married", theme["accent"])),
             (i18n.tr("legend_divorced"), "dotted", theme.get("couple_divorced", theme["line"])),
             (i18n.tr("legend_adopted"), "dashed", theme["line"]),
+            (i18n.tr("legend_twins"), "twin", theme["line"]),
         ]
         cur_x = 12
-        cy = 14
+        cy = 15
         for label, style, col in items:
             if style == "double":
                 lc.create_line(cur_x, cy - 2, cur_x + 22, cy - 2, fill=col, width=1.4)
                 lc.create_line(cur_x, cy + 2, cur_x + 22, cy + 2, fill=col, width=1.4)
+            elif style == "twin":
+                lc.create_line(cur_x + 3, cy + 4, cur_x + 11, cy - 4, fill=col, width=2.0)
+                lc.create_line(cur_x + 11, cy - 4, cur_x + 19, cy + 4, fill=col, width=2.0)
             else:
                 kw: dict = {"fill": col, "width": 2.2}
                 if style == "dashed":
@@ -2417,7 +3136,7 @@ class StammbaumApp(tk.Tk):
                 lc.create_line(cur_x, cy, cur_x + 22, cy, **kw)
             cur_x += 28
             tid = lc.create_text(
-                cur_x, cy, text=label, anchor=tk.W, fill=theme["text"], font=("TkDefaultFont", 8)
+                cur_x, cy, text=label, anchor=tk.W, fill=text_col, font=(UI_FONT, 8)
             )
             bb = lc.bbox(tid)
             cur_x = (bb[2] if bb else cur_x + len(label) * 6) + 18
@@ -2541,29 +3260,29 @@ class StammbaumApp(tk.Tk):
 
         text_w = max(right - 8 - text_left, 40)
         text_cx = text_left + text_w / 2
-        birth_sub = p.display_birth_name()
+        name_sub = p.display_name_changes()
 
-        if birth_sub:
+        if name_sub:
             self.canvas.create_text(
                 text_cx, cy - 17, text=p.full_name(), fill=theme["text"],
-                font=("TkDefaultFont", 9, "bold"), width=text_w, justify=tk.CENTER, tags=tags,
+                font=(UI_FONT, 9, "bold"), width=text_w, justify=tk.CENTER, tags=tags,
             )
             self.canvas.create_text(
-                text_cx, cy + 2, text=birth_sub, fill=theme["subtext"],
-                font=("TkDefaultFont", 8), width=text_w, justify=tk.CENTER, tags=tags,
+                text_cx, cy + 2, text=name_sub, fill=theme["subtext"],
+                font=(UI_FONT, 8), width=text_w, justify=tk.CENTER, tags=tags,
             )
             self.canvas.create_text(
                 text_cx, cy + 19, text=p.life_span(), fill=theme["subtext"],
-                font=("TkDefaultFont", 8), width=text_w, justify=tk.CENTER, tags=tags,
+                font=(UI_FONT, 8), width=text_w, justify=tk.CENTER, tags=tags,
             )
         else:
             self.canvas.create_text(
                 text_cx, cy - 10, text=p.full_name(), fill=theme["text"],
-                font=("TkDefaultFont", 9, "bold"), width=text_w, justify=tk.CENTER, tags=tags,
+                font=(UI_FONT, 9, "bold"), width=text_w, justify=tk.CENTER, tags=tags,
             )
             self.canvas.create_text(
                 text_cx, cy + 13, text=p.life_span(), fill=theme["subtext"],
-                font=("TkDefaultFont", 8), width=text_w, justify=tk.CENTER, tags=tags,
+                font=(UI_FONT, 8), width=text_w, justify=tk.CENTER, tags=tags,
             )
 
     def set_status(self, msg: str) -> None:

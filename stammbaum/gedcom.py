@@ -67,12 +67,17 @@ def export_gedcom(tree: FamilyTree) -> str:
         xref = f"@I{i}@"
         indi_ids[p.id] = xref
         lines.append(f"0 {xref} INDI")
-        surname = p.surname or p.birth_name
-        lines.append(f"1 NAME {p.given_names} /{surname}/")
-        if p.birth_name and p.birth_name != surname:
+        surname = p.effective_surname()
+        all_given = p.all_given_names()
+        lines.append(f"1 NAME {all_given} /{surname}/")
+        if p.has_changed_surname():
             lines.append(f"2 SURN {p.birth_name}")
-        if p.given_names:
-            lines.append(f"2 GIVN {p.given_names}")
+        if all_given:
+            lines.append(f"2 GIVN {all_given}")
+        if p.middle_names:
+            lines.append(f"2 _MIDN {p.middle_names}")
+        if p.birth_given_names:
+            lines.append(f"2 _BIRTHGIVN {p.birth_given_names}")
         if p.nickname:
             lines.append(f"1 NICK {p.nickname}")
         if p.title:
@@ -135,6 +140,10 @@ def export_gedcom(tree: FamilyTree) -> str:
         for cid in f.child_ids:
             if cid in indi_ids:
                 lines.append(f"1 CHIL {indi_ids[cid]}")
+        for grp in f.twin_groups:
+            xrefs = [indi_ids[cid] for cid in grp if cid in indi_ids]
+            if len(xrefs) >= 2:
+                lines.append(f"1 _TWIN {' '.join(xrefs)}")
         if f.relation_type:
             lines.append(f"1 _RELTYPE {f.relation_type}")
         if f.marriage_date or f.marriage_place:
@@ -199,7 +208,7 @@ def import_gedcom(text: str) -> FamilyTree:
             elif current_tag == "FAM":
                 f = Family()
                 fam_records[current] = f
-                fam_links[current] = {"husb": [], "wife": [], "chil": []}
+                fam_links[current] = {"husb": [], "wife": [], "chil": [], "twins": []}
                 fam_meta[current] = {"explicit_reltype": False, "has_marr": False, "has_div": False}
                 tree.families[f.id] = f
             continue
@@ -221,6 +230,14 @@ def import_gedcom(text: str) -> FamilyTree:
                         p.surname = nm.group(2).strip()
                     else:
                         p.given_names = value
+                elif tag == "_MIDN" and value:
+                    p.middle_names = value
+                    if p.given_names.endswith(" " + value):
+                        p.given_names = p.given_names[: -(len(value) + 1)].strip()
+                    elif p.given_names == value:
+                        p.given_names = ""
+                elif tag == "_BIRTHGIVN" and value:
+                    p.birth_given_names = value
                 elif tag == "SEX":
                     p.gender = {"M": "m", "F": "f"}.get(value, "d")
                 elif tag in ("NICK", "TITL"):
@@ -261,6 +278,10 @@ def import_gedcom(text: str) -> FamilyTree:
                     links["chil"].append(value)
                     sub_tag = "CHIL"
                     current_chil = value
+                elif tag == "_TWIN":
+                    xrefs = re.findall(r"@[^@]+@", value)
+                    if len(xrefs) >= 2:
+                        links["twins"].append(xrefs)
                 elif tag == "MARR":
                     sub_tag = "MARR"
                     meta["has_marr"] = True
@@ -282,6 +303,14 @@ def import_gedcom(text: str) -> FamilyTree:
                         p.birth_name = value
                     elif tag == "GIVN" and value and not p.given_names:
                         p.given_names = value
+                    elif tag == "_MIDN" and value:
+                        p.middle_names = value
+                        if p.given_names.endswith(" " + value):
+                            p.given_names = p.given_names[: -(len(value) + 1)].strip()
+                        elif p.given_names == value:
+                            p.given_names = ""
+                    elif tag == "_BIRTHGIVN" and value:
+                        p.birth_given_names = value
                 elif sub_tag == "NOTE":
                     if tag == "CONT":
                         p.notes += "\n" + value
@@ -350,6 +379,21 @@ def import_gedcom(text: str) -> FamilyTree:
         meta = fam_meta[xref]
         f.partner_ids = [xref_to_id[x] for x in links["husb"] + links["wife"] if x in xref_to_id]
         f.child_ids = [xref_to_id[x] for x in links["chil"] if x in xref_to_id]
+        twin_groups: list[list[str]] = []
+        child_set = set(f.child_ids)
+        for raw_grp in links["twins"]:
+            resolved: list[str] = []
+            for x in raw_grp:
+                if x in xref_to_id:
+                    cid = xref_to_id[x]
+                    if cid not in resolved:
+                        resolved.append(cid)
+                        if cid not in child_set:
+                            f.child_ids.append(cid)
+                            child_set.add(cid)
+            if len(resolved) >= 2:
+                twin_groups.append(resolved)
+        f.twin_groups = twin_groups
         if not meta["explicit_reltype"]:
             if meta["has_div"] or f.divorce_date or f.divorce_place:
                 f.relation_type = "divorced"

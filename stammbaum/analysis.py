@@ -384,6 +384,18 @@ def find_relationship(tree: FamilyTree, pid1: str, pid2: str) -> dict:
             "steps": 1,
         }
 
+    # 1b. Zwillinge / Mehrlinge prüfen
+    if any(t.id == pid2 for t in tree.twins_of(pid1)):
+        lbl = _g(p2, "Zwillingsbruder", "Zwillingsschwester", "Zwilling")
+        bfs_res = _shortest_graph_path(tree, pid1, pid2)
+        path = bfs_res[0] if bfs_res else [pid1, pid2]
+        return {
+            "label": lbl,
+            "detail": "Zwillinge / Mehrlinge",
+            "path": path,
+            "steps": len(path) - 1,
+        }
+
     # 2. Kürzesten Gesamtpfad im Familiengraphen bestimmen
     bfs_res = _shortest_graph_path(tree, pid1, pid2)
     if bfs_res is None:
@@ -551,6 +563,20 @@ def check_plausibility(tree: FamilyTree, reference_year: int | None = None) -> l
                             [parent.id, child.id],
                             f"{child.full_name()} (* {child.birth_date}) wurde mehr als ein Jahr nach dem Tod von {parent.full_name()} († {parent.death_date}) geboren.",
                         )
+
+        # Zwillings- / Mehrlings-Plausibilität (abweichende Geburtsjahre)
+        for grp in getattr(fam, "twin_groups", []) or []:
+            twin_persons = [tp for cid in grp if (tp := tree.get_person(cid)) is not None]
+            known_years = {y for tp in twin_persons if (y := _birth_year(tp)) is not None}
+            if len(known_years) > 1:
+                names_str = ", ".join(
+                    f"{tp.full_name()} (* {tp.birth_date or '?'})" for tp in twin_persons
+                )
+                add(
+                    "warning",
+                    [tp.id for tp in twin_persons],
+                    f"Zwillinge/Mehrlinge mit unterschiedlichen Geburtsjahren: {names_str}.",
+                )
 
     # 3. Mögliche Duplikate
     person_list = list(tree.persons.values())

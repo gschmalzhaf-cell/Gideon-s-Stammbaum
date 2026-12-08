@@ -134,18 +134,51 @@ class Person:
     notes: str = ""
     documents: list[str] = field(default_factory=list)  # Medienarchiv: Pfade zu Scans/Urkunden
     events: list[Event] = field(default_factory=list)
+    middle_names: str = ""       # Weitere Vornamen, z. B. "Maria Elisabeth"
+    birth_given_names: str = ""  # Geburtsvorname / früherer Vorname
+
+    def effective_surname(self) -> str:
+        return self.surname.strip() or self.birth_name.strip()
+
+    def has_changed_surname(self) -> bool:
+        return bool(
+            self.birth_name.strip()
+            and self.surname.strip()
+            and self.birth_name.strip() != self.surname.strip()
+        )
+
+    def has_changed_given_name(self) -> bool:
+        return bool(
+            self.birth_given_names.strip()
+            and self.birth_given_names.strip() != self.given_names.strip()
+        )
+
+    def all_given_names(self) -> str:
+        return " ".join(p for p in (self.given_names.strip(), self.middle_names.strip()) if p)
 
     def full_name(self) -> str:
-        parts = [p for p in (self.title, self.given_names, self.surname or self.birth_name) if p]
+        parts = [
+            p.strip()
+            for p in (self.title, self.given_names, self.middle_names, self.effective_surname())
+            if p and p.strip()
+        ]
         name = " ".join(parts) or "(unbenannt)"
         if self.nickname:
             name += f' „{self.nickname}"'
         return name
 
     def display_birth_name(self) -> str:
-        if self.birth_name and self.surname and self.birth_name.strip() != self.surname.strip():
+        if self.has_changed_surname():
             return f"geb. {self.birth_name.strip()}"
         return ""
+
+    def display_name_changes(self) -> str:
+        parts: list[str] = []
+        if self.has_changed_surname():
+            parts.append(f"geb. {self.birth_name.strip()}")
+        if self.has_changed_given_name():
+            parts.append(f"ehem. {self.birth_given_names.strip()}")
+        return " · ".join(parts)
 
     def life_span(self) -> str:
         b = self.birth_date or "?"
@@ -173,6 +206,8 @@ class Person:
             death_place=str(d.get("death_place", "")),
             photo=str(d.get("photo", "")),
             notes=str(d.get("notes", "")),
+            middle_names=str(d.get("middle_names", "")),
+            birth_given_names=str(d.get("birth_given_names", "")),
         )
         p.documents = [str(x) for x in d.get("documents", [])]
         p.events = [Event.from_dict(e) for e in d.get("events", [])]
@@ -194,6 +229,7 @@ class Family:
     events: list[Event] = field(default_factory=list)
     relation_type: str = "married"
     child_relations: dict[str, str] = field(default_factory=dict)
+    twin_groups: list[list[str]] = field(default_factory=list)
 
     def child_relation(self, cid: str) -> str:
         return self.child_relations.get(cid, "biological")
@@ -217,6 +253,18 @@ class Family:
             if isinstance(raw_cr, dict)
             else {}
         )
+        raw_twins = d.get("twin_groups")
+        twin_groups: list[list[str]] = []
+        if isinstance(raw_twins, list):
+            for grp in raw_twins:
+                if isinstance(grp, list):
+                    cleaned: list[str] = []
+                    for cid in grp:
+                        s = str(cid)
+                        if s and s not in cleaned:
+                            cleaned.append(s)
+                    if len(cleaned) >= 2:
+                        twin_groups.append(cleaned)
         f = Family(
             id=str(d.get("id") or new_id()),
             partner_ids=[str(p) for p in d.get("partner_ids", [])],
@@ -228,6 +276,7 @@ class Family:
             note=str(d.get("note", "")),
             relation_type=relation_type,
             child_relations=child_relations,
+            twin_groups=twin_groups,
         )
         f.events = [Event.from_dict(e) for e in d.get("events", [])]
         return f
@@ -256,6 +305,11 @@ class FamilyTree:
             fam.partner_ids = [p for p in fam.partner_ids if p != pid]
             fam.child_ids = [c for c in fam.child_ids if c != pid]
             fam.child_relations.pop(pid, None)
+            if fam.twin_groups:
+                fam.twin_groups = [
+                    grp for grp in ([c for c in g if c != pid] for g in fam.twin_groups)
+                    if len(grp) >= 2
+                ]
             if not fam.partner_ids and not fam.child_ids:
                 empty_fams.append(fid)
         for fid in empty_fams:
@@ -325,9 +379,19 @@ class FamilyTree:
         fam.partner_ids = [pid, p.id]
         return p, fam
 
-    def add_child(self, parent_pid: str, child: Person | None = None) -> tuple[Person, Family | None]:
+    def add_child(
+        self,
+        parent_pid: str,
+        child: Person | None = None,
+        fam_id: str | None = None,
+    ) -> tuple[Person, Family | None]:
         """Kind zur Familie des Elternteils hinzufügen (legt Familie an, falls nötig)."""
         c = self.add_person(child)
+        if fam_id and fam_id in self.families:
+            fam = self.families[fam_id]
+            if c.id not in fam.child_ids:
+                fam.child_ids.append(c.id)
+            return c, fam
         fams = self.families_with_children(parent_pid) or self.partner_families(parent_pid)
         if fams:
             fam = fams[0]
@@ -338,6 +402,89 @@ class FamilyTree:
         fam.partner_ids = [parent_pid]
         fam.child_ids = [c.id]
         return c, fam
+
+    def add_twin(self, sibling_pid: str, twin: Person | None = None) -> tuple[Person, Family]:
+        """Fügt einen Zwilling/Mehrling zu sibling_pid in derselben Elternfamilie hinzu."""
+        sibling = self.get_person(sibling_pid)
+        t = twin or Person()
+        if sibling is not None:
+            if not t.birth_date and sibling.birth_date:
+                t.birth_date = sibling.birth_date
+            if not t.birth_place and sibling.birth_place:
+                t.birth_place = sibling.birth_place
+            if not t.birth_name and not t.surname:
+                if sibling.birth_name:
+                    t.birth_name = sibling.birth_name
+                    if sibling.surname and sibling.surname.strip() == sibling.birth_name.strip():
+                        t.surname = sibling.surname
+                elif sibling.surname:
+                    t.surname = sibling.surname
+        self.add_person(t)
+
+        fams = self.parent_families(sibling_pid)
+        if fams:
+            fam = fams[0]
+        else:
+            fam = self.add_family()
+            fam.child_ids = [sibling_pid]
+
+        if t.id not in fam.child_ids:
+            fam.child_ids.append(t.id)
+
+        merged = False
+        for grp in fam.twin_groups:
+            if sibling_pid in grp:
+                if t.id not in grp:
+                    grp.append(t.id)
+                merged = True
+                break
+        if not merged:
+            fam.twin_groups.append([sibling_pid, t.id])
+        return t, fam
+
+    def set_twin_group(self, fam_id: str, child_ids: list[str]) -> None:
+        """Markiert >= 2 gültige Kinder einer Familie als Zwillings-/Mehrlingsgruppe."""
+        fam = self.families.get(fam_id)
+        if fam is None:
+            return
+        child_set = set(fam.child_ids)
+        valid: list[str] = []
+        for cid in child_ids:
+            if cid in child_set and cid in self.persons and cid not in valid:
+                valid.append(cid)
+        if len(valid) < 2:
+            return
+        valid_set = set(valid)
+        new_groups: list[list[str]] = []
+        for grp in fam.twin_groups:
+            rem = [cid for cid in grp if cid not in valid_set]
+            if len(rem) >= 2:
+                new_groups.append(rem)
+        new_groups.append(valid)
+        fam.twin_groups = new_groups
+
+    def remove_from_twins(self, child_pid: str) -> None:
+        """Entfernt ein Kind aus allen Zwillings-/Mehrlingsgruppen."""
+        for fam in self.families.values():
+            if not fam.twin_groups:
+                continue
+            fam.twin_groups = [
+                grp for grp in ([c for c in g if c != child_pid] for g in fam.twin_groups)
+                if len(grp) >= 2
+            ]
+
+    def twins_of(self, pid: str) -> list[Person]:
+        """Liefert alle Zwillings-/Mehrlingsgeschwister einer Person."""
+        result: list[Person] = []
+        seen: set[str] = {pid}
+        for fam in self.parent_families(pid):
+            for grp in fam.twin_groups:
+                if pid in grp:
+                    for cid in grp:
+                        if cid not in seen and cid in self.persons:
+                            seen.add(cid)
+                            result.append(self.persons[cid])
+        return result
 
     def add_parent(self, child_pid: str, parent: Person | None = None) -> tuple[Person, Family]:
         p = self.add_person(parent)
@@ -396,6 +543,11 @@ class FamilyTree:
             if child_pid in fam.child_ids:
                 fam.child_ids = [c for c in fam.child_ids if c != child_pid]
                 fam.child_relations.pop(child_pid, None)
+                if fam.twin_groups:
+                    fam.twin_groups = [
+                        grp for grp in ([c for c in g if c != child_pid] for g in fam.twin_groups)
+                        if len(grp) >= 2
+                    ]
                 if not fam.child_ids and (
                     not fam.partner_ids
                     or (
@@ -441,6 +593,11 @@ class FamilyTree:
             return
         fam.child_ids = [c for c in fam.child_ids if c != child_pid]
         fam.child_relations.pop(child_pid, None)
+        if fam.twin_groups:
+            fam.twin_groups = [
+                grp for grp in ([c for c in g if c != child_pid] for g in fam.twin_groups)
+                if len(grp) >= 2
+            ]
         if not fam.partner_ids and not fam.child_ids:
             self.families.pop(fam_id, None)
 
@@ -544,6 +701,11 @@ class FamilyTree:
             p_ids = [p for p in fam.partner_ids if p in ids]
             c_ids = [c for c in fam.child_ids if c in ids]
             if p_ids or c_ids:
+                c_set = set(c_ids)
+                sub_twins = [
+                    grp for grp in ([cid for cid in g if cid in c_set] for g in fam.twin_groups)
+                    if len(grp) >= 2
+                ]
                 sub.families[fid] = Family(
                     id=fam.id,
                     partner_ids=p_ids,
@@ -560,6 +722,7 @@ class FamilyTree:
                         for cid in c_ids
                         if cid in fam.child_relations
                     },
+                    twin_groups=sub_twins,
                 )
         if mode == "descendants" and focus_id and focus_id in sub.persons:
             sub.root_ids = [focus_id]

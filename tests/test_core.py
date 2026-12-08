@@ -939,5 +939,392 @@ class TestAIAssistant(unittest.TestCase):
         self.assertNotIn("response_format", body)
 
 
+class TestExtendedNames(unittest.TestCase):
+    def test_extended_name_helpers_and_effective_surname(self):
+        # Geburtsname als Standard-Nachname, wenn surname leer ist
+        p_birth_only = Person(
+            given_names="Clara",
+            middle_names="Maria Elisabeth",
+            birth_name="Weber",
+            surname="",
+            gender="f",
+        )
+        self.assertEqual(p_birth_only.effective_surname(), "Weber")
+        self.assertFalse(p_birth_only.has_changed_surname())
+        self.assertFalse(p_birth_only.has_changed_given_name())
+        self.assertEqual(p_birth_only.display_name_changes(), "")
+        self.assertEqual(p_birth_only.all_given_names(), "Clara Maria Elisabeth")
+        self.assertEqual(p_birth_only.full_name(), "Clara Maria Elisabeth Weber")
+
+        # Geänderter Nachname + geänderter Vorname + Titel + Spitzname
+        p_changed = Person(
+            title="Dr.",
+            given_names="Alex",
+            middle_names="J.",
+            birth_given_names="Alexander",
+            birth_name="Schneider",
+            surname="Bauer",
+            nickname="Al",
+            gender="d",
+        )
+        self.assertEqual(p_changed.effective_surname(), "Bauer")
+        self.assertTrue(p_changed.has_changed_surname())
+        self.assertTrue(p_changed.has_changed_given_name())
+        self.assertEqual(p_changed.display_birth_name(), "geb. Schneider")
+        self.assertEqual(p_changed.display_name_changes(), "geb. Schneider · ehem. Alexander")
+        self.assertEqual(p_changed.full_name(), 'Dr. Alex J. Bauer „Al"')
+
+        # Nur geänderter Vorname (gleicher Nachname)
+        p_given_only = Person(
+            given_names="Mina",
+            birth_given_names="Wilhelmina",
+            birth_name="Koch",
+            surname="Koch",
+            gender="f",
+        )
+        self.assertFalse(p_given_only.has_changed_surname())
+        self.assertTrue(p_given_only.has_changed_given_name())
+        self.assertEqual(p_given_only.display_name_changes(), "ehem. Wilhelmina")
+
+    def test_json_and_gedcom_roundtrip_extended_names_and_twins(self):
+        tree = FamilyTree()
+        p1 = tree.add_person(
+            Person(
+                given_names="Gideon",
+                middle_names="Heinrich Karl",
+                birth_given_names="Gedeon",
+                birth_name="Altmann",
+                surname="Mustermann",
+                gender="m",
+                birth_date="10.03.1950",
+            )
+        )
+        p2 = tree.add_person(
+            Person(
+                given_names="Anna",
+                middle_names="Luise",
+                birth_name="Beispiel",
+                surname="Mustermann",
+                gender="f",
+                birth_date="1952",
+            )
+        )
+        fam = tree.link_partners(p1.id, p2.id, relation_type="married")
+        c1, _ = tree.add_child(
+            p1.id,
+            Person(
+                given_names="Lukas",
+                middle_names="Paul",
+                birth_name="Mustermann",
+                gender="m",
+                birth_date="04.07.1980",
+                birth_place="Berlin",
+            ),
+            fam_id=fam.id,
+        )
+        c2, _ = tree.add_twin(c1.id, Person(given_names="Lena", middle_names="Sophie", gender="f"))
+        tree.root_ids = [p1.id]
+
+        # 1) JSON-Roundtrip
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "v12.stammbaum.json"
+            tree.save(path)
+            loaded_json = FamilyTree.load(path)
+            lg = loaded_json.get_person(p1.id)
+            self.assertEqual(lg.middle_names, "Heinrich Karl")
+            self.assertEqual(lg.birth_given_names, "Gedeon")
+            self.assertEqual(lg.birth_name, "Altmann")
+            self.assertEqual(lg.surname, "Mustermann")
+            lfam = loaded_json.families[fam.id]
+            self.assertEqual(lfam.twin_groups, [[c1.id, c2.id]])
+
+        # 2) GEDCOM-Roundtrip
+        ged = export_gedcom(tree)
+        self.assertIn("2 _MIDN Heinrich Karl", ged)
+        self.assertIn("2 _BIRTHGIVN Gedeon", ged)
+        self.assertIn("1 _TWIN ", ged)
+
+        loaded_ged = import_gedcom(ged)
+        gg = next(p for p in loaded_ged.persons.values() if p.given_names == "Gideon")
+        self.assertEqual(gg.middle_names, "Heinrich Karl")
+        self.assertEqual(gg.birth_given_names, "Gedeon")
+        self.assertEqual(gg.birth_name, "Altmann")
+        self.assertEqual(gg.surname, "Mustermann")
+
+        glukas = next(p for p in loaded_ged.persons.values() if p.given_names == "Lukas")
+        glena = next(p for p in loaded_ged.persons.values() if p.given_names == "Lena")
+        self.assertEqual(glukas.middle_names, "Paul")
+        self.assertEqual(glena.middle_names, "Sophie")
+        twins_of_lukas = loaded_ged.twins_of(glukas.id)
+        self.assertEqual([t.id for t in twins_of_lukas], [glena.id])
+
+
+class TestTwinsAndMultiples(unittest.TestCase):
+    def test_add_twin_triplets_set_remove_and_cleanup(self):
+        tree = FamilyTree()
+        vater = tree.add_person(Person(given_names="Thomas", surname="Berg", gender="m", birth_date="1970"))
+        mutter = tree.add_person(Person(given_names="Eva", surname="Berg", gender="f", birth_date="1972"))
+        fam = tree.link_partners(vater.id, mutter.id, relation_type="married")
+
+        t1, _ = tree.add_child(
+            vater.id,
+            Person(given_names="Max", surname="Berg", gender="m", birth_date="15.04.2000", birth_place="München"),
+            fam_id=fam.id,
+        )
+        # Zwilling erbt Geburtsdatum, Geburtsort und Nachnamen
+        t2, fam_t2 = tree.add_twin(t1.id, Person(given_names="Mia", gender="f"))
+        self.assertEqual(fam_t2.id, fam.id)
+        self.assertEqual(t2.birth_date, "15.04.2000")
+        self.assertEqual(t2.birth_place, "München")
+        self.assertEqual(t2.effective_surname(), "Berg")
+        self.assertEqual(fam.twin_groups, [[t1.id, t2.id]])
+        self.assertEqual([p.id for p in tree.twins_of(t1.id)], [t2.id])
+        self.assertEqual([p.id for p in tree.twins_of(t2.id)], [t1.id])
+
+        # 3. Zwilling -> Drillingsgruppe
+        t3, _ = tree.add_twin(t1.id, Person(given_names="Moritz", gender="m"))
+        self.assertEqual(fam.twin_groups, [[t1.id, t2.id, t3.id]])
+        self.assertEqual({p.id for p in tree.twins_of(t1.id)}, {t2.id, t3.id})
+
+        # remove_from_twins: 1 entfernen lässt 2er-Gruppe bestehen; noch 1 entfernen löst Gruppe auf
+        tree.remove_from_twins(t3.id)
+        self.assertEqual(fam.twin_groups, [[t1.id, t2.id]])
+        self.assertEqual(tree.twins_of(t3.id), [])
+
+        tree.remove_from_twins(t2.id)
+        self.assertEqual(fam.twin_groups, [])
+        self.assertEqual(tree.twins_of(t1.id), [])
+
+        # set_twin_group setzt neue Gruppe
+        tree.set_twin_group(fam.id, [t1.id, t2.id, t3.id])
+        self.assertEqual(fam.twin_groups, [[t1.id, t2.id, t3.id]])
+
+        # Cleanup bei unlink_child
+        tree.unlink_child(fam.id, t3.id)
+        self.assertEqual(fam.twin_groups, [[t1.id, t2.id]])
+        self.assertNotIn(t3.id, fam.child_ids)
+
+        # Cleanup bei delete_person (löst verbleibende 1er-Gruppe auf)
+        tree.delete_person(t2.id)
+        self.assertEqual(fam.twin_groups, [])
+        self.assertEqual(tree.twins_of(t1.id), [])
+
+    def test_twin_relationship_and_plausibility_warning(self):
+        tree = FamilyTree()
+        p1 = tree.add_person(Person(given_names="Stefan", surname="Wolf", gender="m", birth_date="1965"))
+        p2 = tree.add_person(Person(given_names="Petra", surname="Wolf", gender="f", birth_date="1967"))
+        fam = tree.link_partners(p1.id, p2.id, relation_type="married")
+
+        t_m, _ = tree.add_child(
+            p1.id, Person(given_names="Jan", surname="Wolf", gender="m", birth_date="02.02.1995"), fam_id=fam.id
+        )
+        t_f, _ = tree.add_twin(t_m.id, Person(given_names="Jana", gender="f"))
+        t_d, _ = tree.add_twin(t_m.id, Person(given_names="Jona", gender="d"))
+
+        r_sister = find_relationship(tree, t_m.id, t_f.id)
+        self.assertEqual(r_sister["label"], "Zwillingsschwester")
+        self.assertIn("Zwillinge", r_sister["detail"])
+
+        r_brother = find_relationship(tree, t_f.id, t_m.id)
+        self.assertEqual(r_brother["label"], "Zwillingsbruder")
+
+        r_neutral = find_relationship(tree, t_m.id, t_d.id)
+        self.assertEqual(r_neutral["label"], "Zwilling")
+
+        # Gleiches Geburtsjahr -> keine Zwillings-Warnung
+        issues_ok = check_plausibility(tree, reference_year=2025)
+        self.assertFalse(any("Zwilling" in i["message"] or "Mehrling" in i["message"] for i in issues_ok))
+
+        # Unterschiedliche Geburtsjahre bei Zwillingen -> Warnung
+        t_d.birth_date = "02.02.1997"
+        issues_bad = check_plausibility(tree, reference_year=2025)
+        self.assertTrue(
+            any(
+                i["severity"] == "warning"
+                and t_m.id in i["person_ids"]
+                and t_d.id in i["person_ids"]
+                and ("Zwilling" in i["message"] or "Mehrling" in i["message"])
+                for i in issues_bad
+            ),
+            f"Twin birth year warning missing in {[i['message'] for i in issues_bad]}",
+        )
+
+
+class TestMultiPartnerAndTwinsLayout(unittest.TestCase):
+    def test_add_child_targets_specific_marriage_and_two_wives_layout(self):
+        tree = FamilyTree()
+        mann = tree.add_person(Person(given_names="Heinrich", surname="König", gender="m", birth_date="1950"))
+        frau1, fam1 = tree.add_partner(
+            mann.id, Person(given_names="Erste", surname="König", gender="f", birth_date="1952")
+        )
+        fam1.relation_type = "divorced"
+        fam1.divorce_date = "1982"
+
+        frau2, fam2 = tree.add_partner(
+            mann.id,
+            Person(given_names="Zweite", surname="König", gender="f", birth_date="1958"),
+            with_children=False,
+        )
+        fam2.relation_type = "married"
+        fam2.marriage_date = "1985"
+
+        k1, f_k1 = tree.add_child(mann.id, Person(given_names="Kind1", surname="König", gender="m"), fam_id=fam1.id)
+        k2, f_k2 = tree.add_child(mann.id, Person(given_names="Kind2", surname="König", gender="f"), fam_id=fam2.id)
+        self.assertEqual(f_k1.id, fam1.id)
+        self.assertEqual(f_k2.id, fam2.id)
+        self.assertEqual(fam1.child_ids, [k1.id])
+        self.assertEqual(fam2.child_ids, [k2.id])
+
+        layout = layout_descendants(tree, [mann.id])
+        self.assertFalse(_boxes_overlap(layout.nodes))
+        nmap = layout.node_map()
+        # Reihenfolge: [partner_0 (frau1), primary (mann), partner_1 (frau2)]
+        self.assertLess(nmap[frau1.id].x, nmap[mann.id].x)
+        self.assertLess(nmap[mann.id].x, nmap[frau2.id].x)
+
+        couple_edges = [e for e in layout.edges if e.kind == "couple"]
+        self.assertEqual(len(couple_edges), 2)
+        # Kante 1 verbindet frau1 <-> mann, Kante 2 verbindet mann <-> frau2 (nicht frau1 <-> frau2!)
+        for e in couple_edges:
+            # Keine direkte Brücke zwischen den äußeren Rändern von frau1 und frau2 über mann hinweg
+            self.assertLess(abs(e.x2 - e.x1), BOX_W)
+        left_edge = min(couple_edges, key=lambda e: min(e.x1, e.x2))
+        right_edge = max(couple_edges, key=lambda e: min(e.x1, e.x2))
+        self.assertAlmostEqual(left_edge.x1, nmap[frau1.id].x + BOX_W / 2, places=1)
+        self.assertAlmostEqual(left_edge.x2, nmap[mann.id].x - BOX_W / 2, places=1)
+        self.assertAlmostEqual(right_edge.x1, nmap[mann.id].x + BOX_W / 2, places=1)
+        self.assertAlmostEqual(right_edge.x2, nmap[frau2.id].x - BOX_W / 2, places=1)
+
+    def test_three_partner_layout_with_overhead_bridge_and_no_overlap(self):
+        tree = FamilyTree()
+        primary = tree.add_person(Person(given_names="Karl", surname="Reich", gender="m", birth_date="1945"))
+        p0, f0 = tree.add_partner(primary.id, Person(given_names="Ehe1", surname="Reich", gender="f"))
+        p1, f1 = tree.add_partner(primary.id, Person(given_names="Ehe2", surname="Reich", gender="f"), with_children=False)
+        p2, f2 = tree.add_partner(primary.id, Person(given_names="Ehe3", surname="Reich", gender="f"), with_children=False)
+        tree.add_child(primary.id, Person(given_names="C1", surname="Reich", gender="m"), fam_id=f0.id)
+        tree.add_child(primary.id, Person(given_names="C2", surname="Reich", gender="f"), fam_id=f1.id)
+        tree.add_child(primary.id, Person(given_names="C3", surname="Reich", gender="m"), fam_id=f2.id)
+
+        layout = layout_descendants(tree, [primary.id])
+        self.assertFalse(_boxes_overlap(layout.nodes))
+        nmap = layout.node_map()
+        self.assertLess(nmap[p0.id].x, nmap[primary.id].x)
+        self.assertLess(nmap[primary.id].x, nmap[p1.id].x)
+        self.assertLess(nmap[p1.id].x, nmap[p2.id].x)
+
+        # Überkopf-Brücke für 3. Partner: mindestens eine horizontal verlaufende Couple-Kante oberhalb der Box-Oberkante
+        box_top = nmap[primary.id].y - BOX_H / 2
+        overhead = [
+            e for e in layout.edges
+            if e.kind == "couple" and e.y1 < box_top - 1.0 and e.y2 < box_top - 1.0
+        ]
+        self.assertGreaterEqual(len(overhead), 1)
+
+    def test_twins_and_triplets_chevron_layout_no_overlap(self):
+        tree = FamilyTree()
+        vater = tree.add_person(Person(given_names="Paul", surname="Stern", gender="m", birth_date="1970"))
+        mutter = tree.add_person(Person(given_names="Lisa", surname="Stern", gender="f", birth_date="1972"))
+        fam = tree.link_partners(vater.id, mutter.id, relation_type="married")
+
+        t1, _ = tree.add_child(vater.id, Person(given_names="Tim", surname="Stern", gender="m", birth_date="2000"), fam_id=fam.id)
+        t2, _ = tree.add_twin(t1.id, Person(given_names="Tom", gender="m"))
+        solo, _ = tree.add_child(vater.id, Person(given_names="Tina", surname="Stern", gender="f", birth_date="2003"), fam_id=fam.id)
+
+        layout = layout_descendants(tree, [vater.id])
+        self.assertFalse(_boxes_overlap(layout.nodes))
+        twin_edges = [e for e in layout.edges if e.kind == "twin"]
+        self.assertEqual(len(twin_edges), 2)
+        # Gemeinsamer Apex (x1, y1) und Label "Zwillinge"
+        self.assertAlmostEqual(twin_edges[0].x1, twin_edges[1].x1, places=3)
+        self.assertAlmostEqual(twin_edges[0].y1, twin_edges[1].y1, places=3)
+        self.assertIn("Zwillinge", [e.label for e in twin_edges])
+        self.assertIn(solo.id, layout.node_map())
+
+        # 3. Mehrling -> "Drillinge"
+        tree.add_twin(t1.id, Person(given_names="Timo", gender="m"))
+        layout3 = layout_descendants(tree, [vater.id])
+        self.assertFalse(_boxes_overlap(layout3.nodes))
+        triplet_edges = [e for e in layout3.edges if e.kind == "twin"]
+        self.assertEqual(len(triplet_edges), 3)
+        self.assertIn("Drillinge", [e.label for e in triplet_edges])
+
+
+class TestV12ExportsAndThemes(unittest.TestCase):
+    def test_pdf_svg_and_html_chronicle_with_twins_and_name_changes(self):
+        tree = FamilyTree()
+        p1 = tree.add_person(
+            Person(
+                given_names="Alex",
+                middle_names="Maria",
+                birth_given_names="Alexander",
+                birth_name="Altmann",
+                surname="Neumann",
+                gender="d",
+                birth_date="1970",
+            )
+        )
+        p2 = tree.add_person(Person(given_names="Klara", surname="Neumann", gender="f", birth_date="1972"))
+        fam = tree.link_partners(p1.id, p2.id, relation_type="married")
+        t1, _ = tree.add_child(
+            p1.id, Person(given_names="Ben", surname="Neumann", gender="m", birth_date="2001"), fam_id=fam.id
+        )
+        tree.add_twin(t1.id, Person(given_names="Bea", gender="f"))
+        tree.root_ids = [p1.id]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # PDF
+            pdf_out = Path(tmp) / "twins.pdf"
+            pages = export_view(tree, pdf_out, view="all", theme_name="Klassisch", mode="fit")
+            self.assertEqual(pages, 1)
+            raw_pdf = pdf_out.read_bytes()
+            self.assertTrue(raw_pdf.startswith(b"%PDF-1.4"))
+            decompressed = _decompress_pdf_streams(raw_pdf)
+            self.assertIn("Zwillinge", decompressed)
+            self.assertIn("geb. Altmann", decompressed)
+            self.assertIn("ehem. Alexander", decompressed)
+
+            # SVG
+            svg_out = Path(tmp) / "twins.svg"
+            export_svg(tree, svg_out, view="all", theme_name="Modern")
+            svg_text = svg_out.read_text(encoding="utf-8")
+            self.assertIn("Zwillinge", svg_text)
+            self.assertIn("geb. Altmann", svg_text)
+            self.assertIn("ehem. Alexander", svg_text)
+
+            # HTML-Chronik
+            html_out = Path(tmp) / "chronik_v12.html"
+            generate_chronicle_html(tree, html_out, focus_id=p1.id, view="all", theme_name="Klassisch", use_ai=False)
+            html_text = html_out.read_text(encoding="utf-8")
+            self.assertIn("Maria", html_text)
+            self.assertIn("geb. Altmann", html_text)
+            self.assertIn("ehem. Alexander", html_text)
+            self.assertIn("twin-badge", html_text)
+            self.assertIn("Bea", html_text)
+
+    def test_all_twelve_themes_have_ui_chrome_keys(self):
+        self.assertEqual(len(THEMES), 12)
+        ui_keys = {
+            "is_dark",
+            "ui_bg",
+            "ui_surface",
+            "ui_surface_alt",
+            "ui_border",
+            "ui_text",
+            "ui_muted",
+            "ui_accent",
+            "ui_accent_fg",
+        }
+        dark_themes = set()
+        for name, theme in THEMES.items():
+            self.assertTrue(ui_keys.issubset(theme.keys()), f"Missing UI keys in theme {name}")
+            self.assertIsInstance(theme["is_dark"], bool, f"is_dark must be bool in {name}")
+            if theme["is_dark"]:
+                dark_themes.add(name)
+            for k in ui_keys - {"is_dark"}:
+                self.assertRegex(theme[k], r"^#[0-9a-fA-F]{6}$", f"Invalid color {k}={theme[k]} in {name}")
+        self.assertEqual(dark_themes, {"Modern", "Nachthimmel"})
+
+
 if __name__ == "__main__":
     unittest.main()
+

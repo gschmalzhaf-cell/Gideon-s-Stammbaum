@@ -83,9 +83,21 @@ def _edge_color(edge: Edge, theme: dict) -> str:
         if rel == "unmarried":
             return theme.get("couple_unmarried", theme["accent"])
         return theme.get("couple_married", theme["accent"])
+    if edge.kind == "twin":
+        if rel in ("adopted", "foster", "step"):
+            return theme.get("couple_unmarried", theme["accent"])
+        return theme.get("accent", theme["line"])
     if rel in ("adopted", "foster", "step"):
         return theme.get("couple_unmarried", theme["accent"])
     return theme["line"]
+
+
+def _person_name_changes(person) -> str:
+    """Liefert Namensänderungen (geb. / ehem.) mit sicherem Fallback auf display_birth_name."""
+    fn = getattr(person, "display_name_changes", None)
+    if callable(fn):
+        return fn()
+    return person.display_birth_name()
 
 
 def _load_photo_as_jpeg(path: str, max_px: int = 160) -> tuple[bytes, int, int] | None:
@@ -356,10 +368,11 @@ def _draw_legend_pdf(pdf: PDF, margin: float, pw: float, theme: dict) -> None:
         ("Unverheiratet/Eltern", "dashed", theme.get("couple_unmarried", theme["accent"])),
         ("Geschieden", "dotted", theme.get("couple_divorced", theme["line"])),
         ("Adoptiert", "dashed", theme.get("line", "#666666")),
+        ("Zwillinge", "twin", theme.get("accent", theme["line"])),
     ]
     box_h = 18.0
     box_y = margin
-    box_w = min(pw - 2 * margin, 360.0)
+    box_w = min(pw - 2 * margin, 440.0)
     if box_w < 120.0:
         return
     legend_bg = theme.get("header_bg", theme["box_fill"])
@@ -373,7 +386,12 @@ def _draw_legend_pdf(pdf: PDF, margin: float, pw: float, theme: dict) -> None:
         item_w = line_len + 4.0 + len(label) * font_size * 0.52 + 10.0
         if cur_x + item_w > margin + box_w - 4.0:
             break
-        pdf.line(cur_x, mid_y, cur_x + line_len, mid_y, col, 1.3, style=style)
+        if style == "twin":
+            apex_x = cur_x + line_len / 2.0
+            pdf.line(apex_x, mid_y + 3.5, cur_x + 1.5, mid_y - 3.5, col, 1.3, style="solid")
+            pdf.line(apex_x, mid_y + 3.5, cur_x + line_len - 1.5, mid_y - 3.5, col, 1.3, style="solid")
+        else:
+            pdf.line(cur_x, mid_y, cur_x + line_len, mid_y, col, 1.3, style=style)
         pdf.text(cur_x + line_len + 4.0, mid_y - 2.3, label, font_size, theme["text"])
         cur_x += item_w
 
@@ -415,9 +433,16 @@ def render_tree_to_pdf(
         return 1
 
     layout_min_x = min(n.x for n in layout.nodes) - BOX_W / 2
+    layout_max_x = max(n.x for n in layout.nodes) + BOX_W / 2
     layout_min_y = min(n.y for n in layout.nodes) - BOX_H / 2
-    content_w = max(max(n.x for n in layout.nodes) + BOX_W / 2 - layout_min_x, BOX_W)
-    content_h = max(max(n.y for n in layout.nodes) + BOX_H / 2 - layout_min_y, BOX_H)
+    layout_max_y = max(n.y for n in layout.nodes) + BOX_H / 2
+    if layout.edges:
+        layout_min_x = min(layout_min_x, min(min(e.x1, e.x2) for e in layout.edges))
+        layout_max_x = max(layout_max_x, max(max(e.x1, e.x2) for e in layout.edges))
+        layout_min_y = min(layout_min_y, min(min(e.y1, e.y2) for e in layout.edges) - 10.0)
+        layout_max_y = max(layout_max_y, max(max(e.y1, e.y2) for e in layout.edges))
+    content_w = max(layout_max_x - layout_min_x, BOX_W)
+    content_h = max(layout_max_y - layout_min_y, BOX_H)
 
     if mode == "fit":
         scale = min(avail_w / content_w, avail_h / content_h, 1.8)
@@ -571,7 +596,12 @@ def _draw_layout(
     for e in layout.edges:
         x1, y1 = to_x(e.x1, off_x), to_y(e.y1, off_y)
         x2, y2 = to_x(e.x2, off_x), to_y(e.y2, off_y)
-        lw = (1.8 if e.kind == "couple" else 1.2) * scale
+        if e.kind == "couple":
+            lw = 1.8 * scale
+        elif e.kind == "twin":
+            lw = 1.4 * scale
+        else:
+            lw = 1.2 * scale
         edge_col = _edge_color(e, theme)
         edge_style = getattr(e, "style", "solid") or "solid"
         pdf.line(x1, y1, x2, y2, edge_col, max(0.6, lw), style=edge_style)
@@ -600,6 +630,26 @@ def _draw_layout(
                     edge_col,
                     bold=True,
                     max_width=pill_w - 3.0 * scale,
+                )
+            elif e.kind == "twin":
+                # Zwillings-Pill direkt am gemeinsamen Verzweigungspunkt (x1, y1)
+                pdf.rect(
+                    x1 - pill_w / 2.0,
+                    y1 - pill_h / 2.0,
+                    pill_w,
+                    pill_h,
+                    fill=theme["box_fill"],
+                    stroke=edge_col,
+                    lw=max(0.4, 0.7 * scale),
+                )
+                pdf.text_centered(
+                    x1,
+                    y1 - fs * 0.32,
+                    safe_lbl,
+                    fs,
+                    edge_col,
+                    bold=True,
+                    max_width=pill_w - 2.0 * scale,
                 )
             else:
                 my = (y1 + y2) / 2.0
@@ -661,7 +711,7 @@ def _draw_layout(
 
         name_fs = max(5.5, 9.5 * scale)
         sub_fs = max(4.8, 7.6 * scale)
-        birth_sub = p.display_birth_name()
+        birth_sub = _person_name_changes(p)
 
         if birth_sub:
             pdf.text_centered(text_cx, c_cy + c_h * 0.20, p.full_name(), name_fs, theme["text"], bold=True, max_width=text_w)
@@ -757,8 +807,9 @@ def _svg_legend(y_top: float, width: float, theme: dict) -> list[str]:
         ("Unverheiratet/Eltern", "dashed", theme.get("couple_unmarried", theme["accent"])),
         ("Geschieden", "dotted", theme.get("couple_divorced", theme["line"])),
         ("Adoptiert", "dashed", theme.get("line", "#666666")),
+        ("Zwillinge", "twin", theme.get("accent", theme["line"])),
     ]
-    box_w = min(width - 48.0, 440.0)
+    box_w = min(width - 48.0, 560.0)
     box_h = 24.0
     legend_bg = theme.get("header_bg", theme["box_fill"])
     out = [
@@ -771,7 +822,14 @@ def _svg_legend(y_top: float, width: float, theme: dict) -> list[str]:
         item_w = 22.0 + len(label) * 5.6 + 14.0
         if cur_x + item_w > 24.0 + box_w - 4.0:
             break
-        out.extend(_svg_line_elements(cur_x, mid_y, cur_x + 18.0, mid_y, col, 1.8, style=style, indent="  "))
+        if style == "twin":
+            apex_x = cur_x + 9.0
+            out.append(
+                f'  <polyline points="{cur_x + 2.0:.1f},{mid_y + 4.0:.1f} {apex_x:.1f},{mid_y - 4.0:.1f} {cur_x + 16.0:.1f},{mid_y + 4.0:.1f}" '
+                f'fill="none" stroke="{col}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />'
+            )
+        else:
+            out.extend(_svg_line_elements(cur_x, mid_y, cur_x + 18.0, mid_y, col, 1.8, style=style, indent="  "))
         out.append(
             f'  <text x="{cur_x + 23.0:.1f}" y="{mid_y + 3.5:.1f}" '
             f'font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="{theme["text"]}">{html_escape(label)}</text>'
@@ -821,7 +879,12 @@ def export_svg(
     ])
 
     for e in layout.edges:
-        sw = 2.2 if e.kind == "couple" else 1.5
+        if e.kind == "couple":
+            sw = 2.2
+        elif e.kind == "twin":
+            sw = 1.7
+        else:
+            sw = 1.5
         edge_col = _edge_color(e, theme)
         edge_style = getattr(e, "style", "solid") or "solid"
         lines.extend(_svg_line_elements(e.x1, e.y1, e.x2, e.y2, edge_col, sw, style=edge_style))
@@ -838,6 +901,19 @@ def export_svg(
                 lines.append(
                     f'    <text x="{mx:.1f}" y="{my + 3.5:.1f}" text-anchor="middle" '
                     f'font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="{edge_col}">{html_escape(e.label)}</text>'
+                )
+            elif e.kind == "twin":
+                # Zwillings-Pill direkt am gemeinsamen Verzweigungspunkt (e.x1, e.y1)
+                tx, ty = e.x1, e.y1
+                tpill_w = max(32.0, len(e.label) * 5.8 + 12.0)
+                tpill_h = 15.0
+                lines.append(
+                    f'    <rect x="{tx - tpill_w / 2:.1f}" y="{ty - tpill_h / 2:.1f}" width="{tpill_w:.1f}" height="{tpill_h:.1f}" rx="7" '
+                    f'fill="{theme["box_fill"]}" stroke="{edge_col}" stroke-width="0.9" />'
+                )
+                lines.append(
+                    f'    <text x="{tx:.1f}" y="{ty + 3.2:.1f}" text-anchor="middle" '
+                    f'font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="9" font-weight="bold" fill="{edge_col}">{html_escape(e.label)}</text>'
                 )
             else:
                 my = (e.y1 + e.y2) / 2.0
@@ -924,7 +1000,7 @@ def export_svg(
                 f'    <rect x="{left:.1f}" y="{top:.1f}" width="6" height="{BOX_H:.1f}" rx="2" fill="{bar_color}" />'
             )
 
-        birth_sub = p.display_birth_name()
+        birth_sub = _person_name_changes(p)
         ny = n.y + text_y_offset
         if birth_sub:
             lines.append(

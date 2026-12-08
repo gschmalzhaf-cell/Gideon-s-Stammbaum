@@ -384,9 +384,11 @@ def extract_tree_from_text(text: str, config: AIConfig) -> dict[str, Any]:
         "{\n"
         '  "persons": [\n'
         "    {\n"
-        '      "given_names": "Vornamen",\n'
-        '      "birth_name": "Geburtsname (nur falls abweichend oder bekannt)",\n'
-        '      "surname": "aktueller Familienname",\n'
+        '      "given_names": "Rufname / erster Vorname",\n'
+        '      "middle_names": "weitere Vornamen (optional, z. B. Maria Elisabeth)",\n'
+        '      "birth_given_names": "Geburtsvorname / früherer Vorname (nur falls geändert)",\n'
+        '      "birth_name": "Geburtsname (Standard-Nachname)",\n'
+        '      "surname": "aktueller Familienname (falls abweichend vom Geburtsnamen)",\n'
         '      "gender": "m" | "f" | "d",\n'
         '      "title": "z. B. Dr., Prof.",\n'
         '      "nickname": "Spitzname",\n'
@@ -404,6 +406,7 @@ def extract_tree_from_text(text: str, config: AIConfig) -> dict[str, Any]:
         "    {\n"
         '      "partner_names": ["Vorname Nachname", "Vorname Nachname"],\n'
         '      "child_names": ["Vorname Nachname"],\n'
+        '      "twin_groups": [["Vorname Nachname", "Vorname Nachname"]],\n'
         '      "relation_type": "married" | "unmarried" | "partnership" | "divorced" | "separated" | "widowed",\n'
         '      "marriage_date": "",\n'
         '      "marriage_place": "",\n'
@@ -412,8 +415,9 @@ def extract_tree_from_text(text: str, config: AIConfig) -> dict[str, Any]:
         "  ]\n"
         "}\n\n"
         "Regeln:\n"
-        "- Verwende in partner_names und child_names exakt dieselbe Schreibweise (Vorname Nachname) "
+        "- Verwende in partner_names, child_names und twin_groups exakt dieselbe Schreibweise (Vorname Nachname) "
         "wie bei den Personen in persons.\n"
+        "- Gib twin_groups als leere Liste [] an, wenn es in der Familie keine Zwillinge/Mehrlinge gibt.\n"
         "- Lass unbekannte Felder als leeren String \"\" (nicht null).\n"
         "- Erfinde keine Personen, Daten oder Orte, die nicht im Text stehen.\n"
         "- Verwende für gender nur \"m\", \"f\" oder \"d\"."
@@ -469,10 +473,16 @@ def _normalize_name(name: str) -> str:
 
 def _person_name_keys(person: Person) -> list[str]:
     keys: list[str] = []
+    eff_surn = person.effective_surname()
+    all_given = person.all_given_names()
     candidates = [
-        f"{person.given_names} {person.surname}".strip(),
+        f"{person.given_names} {eff_surn}".strip(),
+        f"{all_given} {eff_surn}".strip() if person.middle_names else "",
         f"{person.given_names} {person.birth_name}".strip() if person.birth_name else "",
-        f"{person.title} {person.given_names} {person.surname}".strip() if person.title else "",
+        f"{all_given} {person.birth_name}".strip() if (person.middle_names and person.birth_name) else "",
+        f"{person.birth_given_names} {eff_surn}".strip() if person.birth_given_names else "",
+        f"{person.birth_given_names} {person.birth_name}".strip() if (person.birth_given_names and person.birth_name) else "",
+        f"{person.title} {person.given_names} {eff_surn}".strip() if person.title else "",
         person.full_name(),
     ]
     for cand in candidates:
@@ -484,14 +494,21 @@ def _person_name_keys(person: Person) -> list[str]:
 
 def _dict_name_keys(pdata: dict[str, Any]) -> list[str]:
     given = _norm_str(pdata.get("given_names"))
+    middle = _norm_str(pdata.get("middle_names"))
+    birth_given = _norm_str(pdata.get("birth_given_names"))
     surname = _norm_str(pdata.get("surname"))
     birth_name = _norm_str(pdata.get("birth_name"))
+    eff_surn = surname or birth_name
+    all_given = " ".join(p for p in (given, middle) if p)
     title = _norm_str(pdata.get("title"))
     full = _norm_str(pdata.get("name")) or _norm_str(pdata.get("full_name"))
     candidates = [
-        f"{given} {surname}".strip(),
+        f"{given} {eff_surn}".strip(),
+        f"{all_given} {eff_surn}".strip() if middle else "",
         f"{given} {birth_name}".strip() if birth_name else "",
-        f"{title} {given} {surname}".strip() if title else "",
+        f"{all_given} {birth_name}".strip() if (middle and birth_name) else "",
+        f"{birth_given} {eff_surn}".strip() if birth_given else "",
+        f"{title} {given} {eff_surn}".strip() if title else "",
         full,
     ]
     keys: list[str] = []
@@ -589,6 +606,8 @@ def merge_extracted_into_tree(
             person = tree.persons[matched_pid]
             for attr in (
                 "given_names",
+                "middle_names",
+                "birth_given_names",
                 "birth_name",
                 "surname",
                 "title",
@@ -623,12 +642,16 @@ def merge_extracted_into_tree(
                 name_to_pid.setdefault(key, person.id)
         else:
             given = _norm_str(pdata.get("given_names"))
+            middle = _norm_str(pdata.get("middle_names"))
+            birth_given = _norm_str(pdata.get("birth_given_names"))
             surname = _norm_str(pdata.get("surname"))
             birth_name = _norm_str(pdata.get("birth_name"))
-            if not given and not surname and _norm_str(pdata.get("name")):
+            if not given and not surname and not birth_name and _norm_str(pdata.get("name")):
                 given, surname = _split_free_name(_norm_str(pdata.get("name")))
             person = Person(
                 given_names=given,
+                middle_names=middle,
+                birth_given_names=birth_given,
                 birth_name=birth_name,
                 surname=surname,
                 gender=_normalize_gender(pdata.get("gender")),
@@ -669,10 +692,13 @@ def merge_extracted_into_tree(
             continue
         partner_names = fdata.get("partner_names", [])
         child_names = fdata.get("child_names", [])
+        raw_twin_groups = fdata.get("twin_groups", [])
         if not isinstance(partner_names, list):
             partner_names = []
         if not isinstance(child_names, list):
             child_names = []
+        if not isinstance(raw_twin_groups, list):
+            raw_twin_groups = []
 
         partner_ids: list[str] = []
         for pname in partner_names:
@@ -685,6 +711,21 @@ def merge_extracted_into_tree(
             cid = _resolve_or_create_person(cname)
             if cid and cid not in child_ids and cid not in partner_ids:
                 child_ids.append(cid)
+
+        resolved_twin_groups: list[list[str]] = []
+        for raw_grp in raw_twin_groups:
+            if not isinstance(raw_grp, list):
+                continue
+            grp_ids: list[str] = []
+            for tname in raw_grp:
+                tid = _resolve_or_create_person(tname)
+                if tid and tid not in partner_ids:
+                    if tid not in child_ids:
+                        child_ids.append(tid)
+                    if tid not in grp_ids:
+                        grp_ids.append(tid)
+            if len(grp_ids) >= 2:
+                resolved_twin_groups.append(grp_ids)
 
         if not partner_ids and not child_ids:
             continue
@@ -730,6 +771,7 @@ def merge_extracted_into_tree(
             cur_rel = getattr(matched_fam, "relation_type", "")
             if rel_type and (not cur_rel or (cur_rel == "married" and rel_type != "married")):
                 setattr(matched_fam, "relation_type", rel_type)
+            target_fam = matched_fam
         else:
             fam = Family(
                 partner_ids=partner_ids,
@@ -741,6 +783,10 @@ def merge_extracted_into_tree(
             setattr(fam, "relation_type", rel_type)
             tree.add_family(fam)
             families_added += 1
+            target_fam = fam
+
+        for grp_ids in resolved_twin_groups:
+            tree.set_twin_group(target_fam.id, grp_ids)
 
     if not tree.root_ids and tree.persons:
         tree.root_ids = tree.top_roots()
@@ -764,8 +810,10 @@ def _person_context_text(tree: FamilyTree, person_id: str) -> str:
     if p is None:
         return ""
     lines: list[str] = [f"Name: {p.full_name()}"]
-    if p.birth_name and p.birth_name.strip() != p.surname.strip():
+    if p.has_changed_surname():
         lines.append(f"Geburtsname: {p.birth_name}")
+    if p.has_changed_given_name():
+        lines.append(f"Früherer Vorname: {p.birth_given_names}")
     lines.append(f"Geschlecht: {GENDER_LABELS.get(p.gender, p.gender)}")
     if p.birth_date or p.birth_place:
         lines.append(f"Geburt: {p.birth_date or '?'} in {p.birth_place or 'unbekanntem Ort'}")
@@ -775,6 +823,10 @@ def _person_context_text(tree: FamilyTree, person_id: str) -> str:
     parents = tree.parents(person_id)
     if parents:
         lines.append("Eltern: " + ", ".join(par.full_name() for par in parents))
+
+    twins = tree.twins_of(person_id)
+    if twins:
+        lines.append("Zwillinge/Mehrlinge: " + ", ".join(t.full_name() for t in twins))
 
     siblings: list[Person] = []
     seen_sib: set[str] = {person_id}
@@ -885,14 +937,14 @@ def _image_to_data_uri(photo_path: str) -> str | None:
 
 
 def _person_initials(person: Person) -> str:
-    parts = [s[0].upper() for s in (person.given_names.split()[:1] + (person.surname or person.birth_name).split()[:1]) if s]
+    parts = [s[0].upper() for s in (person.given_names.split()[:1] + person.effective_surname().split()[:1]) if s]
     return "".join(parts) or "?"
 
 
 def _sorted_persons(tree: FamilyTree) -> list[Person]:
     def _sort_key(p: Person) -> tuple[int, str, str, str]:
         dk = date_sort_key(p.birth_date)
-        return (0 if dk else 1, dk or "9999-99-99", (p.surname or p.birth_name).lower(), p.given_names.lower())
+        return (0 if dk else 1, dk or "9999-99-99", p.effective_surname().lower(), p.all_given_names().lower())
 
     return sorted(tree.persons.values(), key=_sort_key)
 
@@ -907,7 +959,7 @@ def _collect_timeline(tree: FamilyTree) -> list[dict[str, str]]:
                 "kind": "Geburt",
                 "title": p.full_name(),
                 "place": p.birth_place,
-                "note": p.display_birth_name(),
+                "note": p.display_name_changes(),
                 "anchor": f"#person-{p.id}",
             })
         if p.death_date:
@@ -997,8 +1049,9 @@ def _tree_summary_for_ai(tree: FamilyTree, title: str) -> str:
     lines.append("\nPersonen:")
     for p in persons_sorted[:80]:
         parts = [p.full_name()]
-        if p.birth_name and p.birth_name != p.surname:
-            parts.append(f"geb. {p.birth_name}")
+        changes = p.display_name_changes()
+        if changes:
+            parts.append(changes)
         if p.birth_date or p.birth_place:
             parts.append(f"* {p.birth_date or '?'} {p.birth_place}".strip())
         if p.death_date or p.death_place:
@@ -1021,6 +1074,14 @@ def _tree_summary_for_ai(tree: FamilyTree, title: str) -> str:
             seg += ")"
             if children:
                 seg += f" -> Kinder: {', '.join(children)}"
+            if fam.twin_groups:
+                twin_strs = [
+                    " & ".join(tree.persons[cid].full_name() for cid in grp if cid in tree.persons)
+                    for grp in fam.twin_groups
+                ]
+                twin_strs = [s for s in twin_strs if s]
+                if twin_strs:
+                    seg += f" [Zwillinge/Mehrlinge: {'; '.join(twin_strs)}]"
             lines.append("- " + seg)
     return "\n".join(lines)
 
@@ -1187,14 +1248,27 @@ def generate_chronicle_html(
                 d_txt += f" · {fam.divorce_place}"
             meta_bits.append(f'<span class="meta-item">{html.escape(d_txt)}</span>')
 
+        twin_label_by_cid: dict[str, str] = {}
+        for grp in fam.twin_groups:
+            lbl = "Zwilling" if len(grp) == 2 else ("Drilling" if len(grp) == 3 else "Mehrling")
+            for cid in grp:
+                twin_label_by_cid[cid] = lbl
+
         children_html = ""
         if children:
-            child_items = "".join(
-                f'<li><a href="#person-{html.escape(c.id)}">{html.escape(c.full_name())}</a>'
-                f' <span class="muted">({html.escape(c.life_span())})</span></li>'
-                for c in children
-            )
-            children_html = f'<div class="fam-children"><strong>Kinder:</strong><ul>{child_items}</ul></div>'
+            child_items_list: list[str] = []
+            for c in children:
+                twin_badge = (
+                    f' <span class="twin-badge">{html.escape(twin_label_by_cid[c.id])}</span>'
+                    if c.id in twin_label_by_cid
+                    else ""
+                )
+                child_items_list.append(
+                    f'<li><a href="#person-{html.escape(c.id)}">{html.escape(c.full_name())}</a>'
+                    f'{twin_badge}'
+                    f' <span class="muted">({html.escape(c.life_span())})</span></li>'
+                )
+            children_html = f'<div class="fam-children"><strong>Kinder:</strong><ul>{"".join(child_items_list)}</ul></div>'
 
         fam_note_html = (
             f'<p class="fam-note">{html.escape(fam.note)}</p>'
@@ -1240,11 +1314,18 @@ def generate_chronicle_html(
                 f'{html.escape(_person_initials(p))}</div>'
             )
 
+        name_changes = p.display_name_changes()
         birth_name_line = (
-            f'<div class="birth-name">{html.escape(p.display_birth_name())}</div>'
-            if p.display_birth_name()
+            f'<div class="birth-name">{html.escape(name_changes)}</div>'
+            if name_changes
             else ""
         )
+
+        twins = sub.twins_of(p.id)
+        twin_head_badge = ""
+        if twins:
+            twin_lbl = "Zwilling" if len(twins) == 1 else ("Drilling" if len(twins) == 2 else "Mehrling")
+            twin_head_badge = f' <span class="twin-badge">{twin_lbl}</span>'
 
         facts: list[str] = []
         if p.birth_date or p.birth_place:
@@ -1267,6 +1348,14 @@ def generate_chronicle_html(
                 for x in parents
             )
             rel_rows.append(f'<div><span class="fact-label">Eltern:</span> {links}</div>')
+
+        if twins:
+            links = ", ".join(
+                f'<a href="#person-{html.escape(x.id)}">{html.escape(x.full_name())}</a>'
+                for x in twins
+            )
+            rel_lbl = "Zwilling:" if len(twins) == 1 else "Mehrlinge:"
+            rel_rows.append(f'<div><span class="fact-label">{rel_lbl}</span> {links}</div>')
 
         spouses = sub.spouses(p.id)
         if spouses:
@@ -1310,7 +1399,7 @@ def generate_chronicle_html(
             f'<div class="person-top">'
             f'{avatar_html}'
             f'<div class="person-head">'
-            f'<h3>{html.escape(p.full_name())}</h3>'
+            f'<h3>{html.escape(p.full_name())}{twin_head_badge}</h3>'
             f'{birth_name_line}'
             f'<div class="lifespan">{html.escape(p.life_span())}</div>'
             f'</div>'
@@ -1577,6 +1666,19 @@ def generate_chronicle_html(
       border: 1px solid var(--line);
       color: var(--text);
       font-size: 0.78rem;
+    }}
+    .twin-badge {{
+      display: inline-block;
+      padding: 1px 8px;
+      margin-left: 4px;
+      border-radius: 999px;
+      background: var(--box-fill);
+      border: 1px solid var(--accent);
+      color: var(--accent);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 0.72rem;
+      font-weight: 600;
+      vertical-align: middle;
     }}
     .meta-item {{
       color: var(--subtext);
