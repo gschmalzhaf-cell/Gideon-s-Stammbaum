@@ -95,6 +95,14 @@ def export_bundle(
             person.photo = register_media(person.photo)
         if person.documents:
             person.documents = [register_media(doc) for doc in person.documents]
+        for ev in getattr(person, "events", []):
+            if getattr(ev, "images", None):
+                ev.images = [register_media(img) for img in ev.images]
+
+    for fam in cloned.families.values():
+        for ev in getattr(fam, "events", []):
+            if getattr(ev, "images", None):
+                ev.images = [register_media(img) for img in ev.images]
 
     effective_bg = bg_image if bg_image is not None else meta.get("bg_image")
     if isinstance(effective_bg, str) and effective_bg:

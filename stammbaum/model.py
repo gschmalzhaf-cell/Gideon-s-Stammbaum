@@ -23,7 +23,9 @@ EVENT_KINDS = [
     "Verlobung",
     "Umzug",
     "Taufe",
+    "Konfirmation",
     "Beruf",
+    "Lebensweisheit",
     "Sonstiges",
 ]
 
@@ -103,17 +105,22 @@ class Event:
     date: str = ""
     place: str = ""
     note: str = ""
+    verse: str = ""                              # Spruch zum Ereignis (Taufspruch, Konfirmationsspruch, Lebensweisheit ...)
+    images: list[str] = field(default_factory=list)  # Bilder zum Ereignis (Dateipfade)
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @staticmethod
     def from_dict(d: dict) -> "Event":
+        raw_images = d.get("images", [])
         return Event(
             kind=str(d.get("kind", "Sonstiges")),
             date=str(d.get("date", "")),
             place=str(d.get("place", "")),
             note=str(d.get("note", "")),
+            verse=str(d.get("verse", "")),
+            images=[str(x) for x in raw_images] if isinstance(raw_images, list) else [],
         )
 
 
@@ -225,6 +232,7 @@ class Family:
     marriage_place: str = ""
     divorce_date: str = ""
     divorce_place: str = ""
+    marriage_verse: str = ""  # Trauvers / Spruch zur Hochzeit
     note: str = ""
     events: list[Event] = field(default_factory=list)
     relation_type: str = "married"
@@ -273,6 +281,7 @@ class Family:
             marriage_place=str(d.get("marriage_place", "")),
             divorce_date=divorce_date,
             divorce_place=str(d.get("divorce_place", "")),
+            marriage_verse=str(d.get("marriage_verse", "")),
             note=str(d.get("note", "")),
             relation_type=relation_type,
             child_relations=child_relations,

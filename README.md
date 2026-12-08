@@ -61,7 +61,11 @@ pythonw main.py
   optionalem **Geburtsvorname** (`ehem. …`), **Geburtsname** (Standard-Nachname),
   optionalem **abweichendem Familiennamen** (`geb. …`), Titel, Spitzname, Geschlecht,
   Geburts-/Sterbedatum und -ort, Notizen und beliebig vielen weiteren Ereignissen
-  (Hochzeit, Scheidung, Adoption, Umzug, Beruf …).
+  (Geburt, Taufe, **Konfirmation**, Hochzeit, Scheidung, Adoption, Umzug, Beruf,
+  **Lebensweisheit** …) – je Ereignis optional mit **Spruch/Vers** (z. B. Taufspruch,
+  Konfirmationsspruch) und **beliebig vielen Bildern**. Verheirateten Paaren kann ein
+  **Trauvers** hinterlegt werden. Sprüche & Bilder erscheinen in der HTML-Familienchronik
+  und landen über das Medien-Bundle automatisch im `.stammbaum.zip`.
 - **Flexible Eltern-, Mehrfachehen- & Zwillingsverwaltung**:
   - Beliebige zwei (oder ein) Elternteile pro Kind zuordnen – **auch unverheiratete
     Eltern**, Patchwork-Familien, **2./3. Ehe**, Alleinerziehende sowie **Adoptiv-,

@@ -1224,6 +1224,7 @@ class StammbaumApp(tk.Tk):
                     "marriage_place": tk.StringVar(value=fam.marriage_place),
                     "divorce_date": tk.StringVar(value=fam.divorce_date),
                     "divorce_place": tk.StringVar(value=fam.divorce_place),
+                    "marriage_verse": tk.StringVar(value=getattr(fam, "marriage_verse", "")),
                 }
                 self._fam_vars.append((fam.id, fvars))
 
@@ -1254,6 +1255,13 @@ class StammbaumApp(tk.Tk):
                     row=5, column=1, sticky="ew", padx=(6, 0), pady=(1, 0)
                 )
 
+                ttk.Label(box, text=i18n.tr("trauvers"), style="Sidebar.TLabel").grid(
+                    row=6, column=0, columnspan=2, sticky="w", pady=(5, 0)
+                )
+                ttk.Entry(box, textvariable=fvars["marriage_verse"]).grid(
+                    row=7, column=0, columnspan=2, sticky="ew", pady=(1, 0)
+                )
+
                 if fam.child_ids:
                     ordered_cids = (
                         self.tree.sorted_child_ids(fam)
@@ -1273,11 +1281,11 @@ class StammbaumApp(tk.Tk):
                             text=f"{i18n.tr('children_label')} " + ", ".join(c_labels),
                             style="Muted.TLabel",
                             wraplength=300,
-                        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
+                        ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
                 # Aktionsleiste pro Partnerschaft: + Kind & Zwillinge…
                 fam_actions = ttk.Frame(box, style="Sidebar.TFrame")
-                fam_actions.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+                fam_actions.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(7, 0))
                 ttk.Button(
                     fam_actions,
                     text=i18n.tr("add_child_short"),
@@ -1303,11 +1311,16 @@ class StammbaumApp(tk.Tk):
                 parts.append(f"({ev.place})")
             if ev.note:
                 parts.append(f"– {ev.note}")
+            if getattr(ev, "verse", ""):
+                parts.append("❝ Spruch")
+            if getattr(ev, "images", None):
+                parts.append(f"🖼 {len(ev.images)}")
             self._events_listbox.insert(tk.END, " ".join(parts))
 
         ev_btns = ttk.Frame(tab_family, style="Sidebar.TFrame")
         ev_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
         ttk.Button(ev_btns, text=i18n.tr("add_event"), command=self.add_event).pack(side=tk.LEFT)
+        ttk.Button(ev_btns, text=i18n.tr("edit_event"), command=self.edit_event).pack(side=tk.LEFT, padx=6)
         ttk.Button(ev_btns, text=i18n.tr("remove_event"), command=self.remove_event).pack(side=tk.LEFT, padx=6)
 
         # --- Tab 3: Foto & Dokumente ---
@@ -2187,20 +2200,34 @@ class StammbaumApp(tk.Tk):
         self._build_editor()
 
     def add_event(self) -> None:
+        self._open_event_dialog(None)
+
+    def edit_event(self) -> None:
+        p = self.tree.get_person(self.selected_id) if self.selected_id else None
+        if not p or not p.events:
+            return
+        idx = self._events_listbox.curselection()[0] if (self._events_listbox and self._events_listbox.curselection()) else len(p.events) - 1
+        self._open_event_dialog(idx)
+
+    def _open_event_dialog(self, existing_idx: int | None) -> None:
         p = self.tree.get_person(self.selected_id) if self.selected_id else None
         if not p:
             return
+        existing = p.events[existing_idx] if existing_idx is not None and existing_idx < len(p.events) else None
         dlg = tk.Toplevel(self)
-        dlg.title(i18n.tr("add_event"))
-        dlg.geometry("360x260")
+        dlg.title(i18n.tr("edit_event") if existing is not None else i18n.tr("add_event"))
+        dlg.geometry("430x430")
+        dlg.minsize(380, 380)
         dlg.transient(self)
         dlg.grab_set()
         self._style_dialog(dlg)
 
-        kind_var = tk.StringVar(value="Hochzeit")
-        date_var = tk.StringVar()
-        place_var = tk.StringVar()
-        note_var = tk.StringVar()
+        kind_var = tk.StringVar(value=existing.kind if existing else "Hochzeit")
+        date_var = tk.StringVar(value=existing.date if existing else "")
+        place_var = tk.StringVar(value=existing.place if existing else "")
+        note_var = tk.StringVar(value=existing.note if existing else "")
+        verse_var = tk.StringVar(value=existing.verse if existing else "")
+        images: list[str] = list(existing.images) if existing else []
 
         pad = {"padx": 12, "pady": (6, 0)}
         ttk.Label(dlg, text="Art:").pack(anchor=tk.W, **pad)
@@ -2211,16 +2238,64 @@ class StammbaumApp(tk.Tk):
         ttk.Entry(dlg, textvariable=place_var).pack(fill=tk.X, padx=12)
         ttk.Label(dlg, text="Notiz:").pack(anchor=tk.W, **pad)
         ttk.Entry(dlg, textvariable=note_var).pack(fill=tk.X, padx=12)
+        ttk.Label(dlg, text=i18n.tr("event_verse"), style="Muted.TLabel", wraplength=400).pack(anchor=tk.W, **pad)
+        ttk.Entry(dlg, textvariable=verse_var).pack(fill=tk.X, padx=12)
+
+        ttk.Label(dlg, text=i18n.tr("event_images"), style="Muted.TLabel").pack(anchor=tk.W, **pad)
+        img_list = tk.Listbox(dlg, height=3, font=(UI_FONT, 9))
+        self._style_tk_listbox(img_list, get_theme(self.theme_name.get()))
+        img_list.pack(fill=tk.X, padx=12)
+
+        def refresh_imgs() -> None:
+            img_list.delete(0, tk.END)
+            for path in images:
+                img_list.insert(tk.END, os.path.basename(path) if path else "?")
+
+        def add_imgs() -> None:
+            exts = PHOTO_EXTS_ALL if HAS_PILLOW else PHOTO_EXTS_TK
+            pattern = " ".join("*" + e for e in exts)
+            paths = filedialog.askopenfilenames(
+                title=i18n.tr("add_images"),
+                filetypes=[("Bilder", pattern), ("Alle Dateien", "*.*")],
+                parent=dlg,
+            )
+            for path in paths:
+                if path and path not in images:
+                    images.append(path)
+            refresh_imgs()
+
+        def remove_img() -> None:
+            sel = img_list.curselection()
+            if sel:
+                images.pop(sel[0])
+                refresh_imgs()
+
+        img_btns = ttk.Frame(dlg, style="Sidebar.TFrame")
+        img_btns.pack(fill=tk.X, padx=12, pady=(2, 4))
+        ttk.Button(img_btns, text=i18n.tr("add_images"), command=add_imgs).pack(side=tk.LEFT)
+        ttk.Button(img_btns, text=i18n.tr("remove_image"), command=remove_img).pack(side=tk.LEFT, padx=6)
+        refresh_imgs()
 
         def save_ev() -> None:
             k = kind_var.get().strip() or "Sonstiges"
             self.apply_editor_safely()
             self._push_undo()
-            p.events.append(Event(kind=k, date=date_var.get().strip(), place=place_var.get().strip(), note=note_var.get().strip()))
+            ev = Event(
+                kind=k,
+                date=date_var.get().strip(),
+                place=place_var.get().strip(),
+                note=note_var.get().strip(),
+                verse=verse_var.get().strip(),
+                images=list(images),
+            )
+            if existing is not None and existing_idx is not None and existing_idx < len(p.events):
+                p.events[existing_idx] = ev
+            else:
+                p.events.append(ev)
             dlg.destroy()
             self._build_editor()
 
-        ttk.Button(dlg, text="OK", command=save_ev, style="Accent.TButton").pack(pady=14)
+        ttk.Button(dlg, text="OK", command=save_ev, style="Accent.TButton").pack(pady=12)
 
     def remove_event(self) -> None:
         p = self.tree.get_person(self.selected_id) if self.selected_id else None
@@ -2278,6 +2353,8 @@ class StammbaumApp(tk.Tk):
                 fam.marriage_place = fvars["marriage_place"].get().strip()
                 fam.divorce_date = fvars["divorce_date"].get().strip()
                 fam.divorce_place = fvars["divorce_place"].get().strip()
+                if "marriage_verse" in fvars:
+                    fam.marriage_verse = fvars["marriage_verse"].get().strip()
 
         self.redraw(apply_first=False)
 
