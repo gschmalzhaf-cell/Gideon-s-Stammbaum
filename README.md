@@ -4,11 +4,27 @@ Windows-Desktop-Software zum einfachen Erfassen, Gestalten und Drucken des eigen
 
 ## Installation unter Windows (empfohlen)
 
-1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.5.0.exe`** herunterladen.
+1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.5.2.exe`** herunterladen.
 2. Doppelklicken und dem Installations-Assistenten folgen (keine Python-Installation und standardmäßig keine Administratorrechte nötig).
 3. Über das Startmenü oder die Desktop-Verknüpfung starten.
 
 Alternativ steht im Release auch eine **Portable-ZIP-Version** bereit (einfach entpacken und `GideonsStammbaum.exe` starten).
+
+## Neu in Version 1.5.2
+
+- **Neues Design-System „Chronik & Aquarell“** (15. Theme, direkt in der Werkzeugleiste wählbar):
+  warmes Archivpapier (`#FCF9F2`), Sepia-Tinte (`#2A231D`), botanisches Salbeigrün (`#51634F`),
+  Terrakotta-Akzent (`#A04028`), feine Haarlinien und **scharfe Ecken** statt Rundungen –
+  mit Aquarell-Vignetten und fließenden Verbindungslinien in Kartenansicht, PDF und SVG.
+  Die **HTML-Familienchronik** nutzt im passenden Theme die Typografie des Design-Systems:
+  **Bodoni Moda** (Titel), **Crimson Pro** (Fließtext) und **Spline Sans Mono** mit
+  `tabular-nums` für Lebensdaten, Badges und Archiv-Signaturen.
+
+## Neu in Version 1.5.1
+
+- **Trauvers pro Partnerschaft**: In jeder Ehe-Box im Editor kann ein Trauvers / Spruch zur Hochzeit hinterlegt werden (erscheint als Zitat in der HTML-Familienchronik).
+- **Spruch/Vers & Bilder pro Ereignis**: Ereignisse (inkl. neuer Typen *Konfirmation* und *Lebensweisheit*) unterstützen jetzt einen Spruch/Vers (z. B. Taufspruch, Konfirmationsspruch, Lebensweisheit) und beliebig viele Bilder – direkt im Ereignis-Dialog (neu mit „Ereignis bearbeiten…“), als ❝/🖼 in der Ereignisliste, als Zitat + Thumbnails in der Familienchronik und automatisch im portablen Medien-Bundle (`.stammbaum.zip`).
+- **CI auf Node.js 24 aktualisiert** (`checkout@v6`, `setup-python@v6`, `upload-artifact@v5`) – keine Deprecation-Warnungen mehr.
 
 ## Neu in Version 1.5.0
 
