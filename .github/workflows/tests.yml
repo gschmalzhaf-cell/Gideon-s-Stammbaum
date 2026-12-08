@@ -22,4 +22,4 @@ jobs:
       - name: Unit-Tests
         run: python -m unittest discover -s tests -v
       - name: Kompilierprüfung aller Module
-        run: python -m py_compile main.py stammbaum/*.py
+        run: python -c "import compileall, sys; ok = compileall.compile_file('main.py', quiet=1) and compileall.compile_dir('stammbaum', quiet=1); sys.exit(0 if ok else 1)"
