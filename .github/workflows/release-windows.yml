@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release-Version (z. B. 1.5.1)"
+        description: "Release-Version (z. B. 1.5.2)"
         required: false
-        default: "1.5.1"
+        default: "1.5.2"
 
 permissions:
   contents: write
@@ -29,7 +29,7 @@ jobs:
             $version = $tag.TrimStart("v")
           } else {
             $version = "${{ inputs.version }}"
-            if (-not $version) { $version = "1.5.1" }
+            if (-not $version) { $version = "1.5.2" }
             $tag = "v$version"
           }
           echo "version=$version" >> $env:GITHUB_OUTPUT
