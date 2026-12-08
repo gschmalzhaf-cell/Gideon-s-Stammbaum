@@ -1,0 +1,121 @@
+name: Windows Release & Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release-Version (z. B. 1.0.0)"
+        required: false
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version ermitteln
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.ref }}" -like "refs/tags/v*") {
+            $tag = "${{ github.ref_name }}"
+            $version = $tag.TrimStart("v")
+          } else {
+            $version = "${{ inputs.version }}"
+            if (-not $version) { $version = "1.0.0" }
+            $tag = "v$version"
+          }
+          echo "version=$version" >> $env:GITHUB_OUTPUT
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Abhängigkeiten installieren
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Unit-Tests ausführen
+        run: python -m unittest discover -s tests -v
+
+      - name: Windows-Anwendung mit PyInstaller bauen
+        run: |
+          pyinstaller --noconfirm --clean --windowed --onedir `
+            --name GideonsStammbaum `
+            --icon assets\icon.ico `
+            --add-data "assets;assets" `
+            --add-data "examples;examples" `
+            main.py
+        shell: pwsh
+
+      - name: Portable ZIP erstellen
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\release | Out-Null
+          Compress-Archive -Path dist\GideonsStammbaum\* `
+            -DestinationPath "dist\release\Gideons-Stammbaum-${{ steps.ver.outputs.version }}-Windows-Portable.zip" `
+            -Force
+
+      - name: Windows-Installer mit Inno Setup bauen
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $defaultPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultPath) {
+              $isccPath = $defaultPath
+            } else {
+              choco install innosetup -y --no-progress
+              $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            }
+          } else {
+            $isccPath = $iscc.Source
+          }
+          & $isccPath "/DMyAppVersion=${{ steps.ver.outputs.version }}" packaging\installer.iss
+          Copy-Item "dist\installer\Gideons-Stammbaum-Setup-${{ steps.ver.outputs.version }}.exe" "dist\release\"
+
+      - name: Build-Artefakte hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-${{ steps.ver.outputs.version }}
+          path: dist/release/*
+
+      - name: GitHub Release veröffentlichen
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $ver = "${{ steps.ver.outputs.version }}"
+          $setup = "dist\release\Gideons-Stammbaum-Setup-$ver.exe"
+          $zip = "dist\release\Gideons-Stammbaum-$ver-Windows-Portable.zip"
+          $notes = @"
+          ## Gideon's Stammbaum $ver – Erster Windows-Release
+
+          ### Einfache Installation (empfohlen)
+          1. **`Gideons-Stammbaum-Setup-$ver.exe`** herunterladen und doppelklicken.
+          2. Den kurzen Installations-Assistenten abschließen (keine Python-Installation und keine Administratorrechte erforderlich).
+          3. **Gideon's Stammbaum** über das Startmenü oder die Desktop-Verknüpfung starten!
+
+          ### Alternative: Portable Version
+          - **`Gideons-Stammbaum-$ver-Windows-Portable.zip`** entpacken und `GideonsStammbaum.exe` direkt starten.
+
+          ### Highlights
+          - Stammbaum erfassen mit Vornamen, Geburtsnamen, Familiennamen, Titel, Spitzname, Geburts-/Sterbedaten & -orten, Notizen sowie beliebigen Lebens- und Familienereignissen (Hochzeit, Scheidung, Adoption u. v. m.)
+          - Fotos in allen gängigen Formaten (JPG, PNG, GIF, BMP, WEBP) – auf der Karte, im Editor und im PDF-Ausdruck
+          - 6 Design-Themes (Klassisch, Modern, Natur, Elegant, Pergament, Ozean) + frei wählbare Hintergrundfarbe oder eigenes Hintergrundbild
+          - Ausdruck & Export als **PDF** (Poster A0–A3, Buch A4/A5/US-Letter oder **beliebiges Format in mm**, Hoch-/Querformat) sowie **SVG**
+          - Ansicht & Druck begrenzbar auf Nachfahren, Vorfahren oder Nebenzweig ab ausgewählter Person
+          - Rückgängig/Wiederholen, Suche, Zeitstrahl, Statistik, Dokumentenarchiv, GEDCOM-Import/Export, automatische Backups und optionaler Kennwortschutz
+          "@
+          gh release create $tag $setup $zip --title "Gideon's Stammbaum $ver (Windows)" --notes $notes

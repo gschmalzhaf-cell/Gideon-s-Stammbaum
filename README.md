@@ -1,67 +1,70 @@
 # Gideon's Stammbaum
 
-Windows-Desktop-Software zum Erfassen und Drucken des eigenen Stammbaums.
-Umgesetzt mit Python 3 und Tkinter (liegt dem Python-Installationsprogramm für
-Windows bereits bei – keine Zusatzpakete nötig).
+Windows-Desktop-Software zum einfachen Erfassen, Gestalten und Drucken des eigenen Familienstammbaums.
 
-## Start (Windows)
+## Installation unter Windows (empfohlen)
+
+1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.0.0.exe`** herunterladen.
+2. Doppelklicken und dem Installations-Assistenten folgen (keine Python-Installation und standardmäßig keine Administratorrechte nötig).
+3. Über das Startmenü oder die Desktop-Verknüpfung starten.
+
+Alternativ steht im Release auch eine **Portable-ZIP-Version** bereit (einfach entpacken und `GideonsStammbaum.exe` starten).
+
+## Start aus dem Quellcode (Entwickler)
 
 ```powershell
+pip install -r requirements.txt
 python main.py
 # oder ohne Konsolenfenster:
 pythonw main.py
 ```
 
-Zum Ausführen ohne Installation: Python 3.10+ von python.org installieren
-(„Add Python to PATH" aktivieren) und `main.py` per Doppelklick bzw. Kommandozeile starten.
+*(Auch ohne Pillow lauffähig – dann unterstützt Tkinter standardmäßig PNG/GIF-Bilder.)*
 
 ## Funktionen
 
 - **Stammbaum erfassen**: Personen mit Vorname, **Geburtsname**, **Familienname**,
-  Geschlecht, Geburts-/Sterbedatum und -ort, Notizen und beliebig vielen weiteren
-  Ereignissen (Hochzeit, Scheidung, Adoption, Umzug, Beruf …) pro Person.
-- **Beziehungen**: Partner, Kinder und Elternteile per Klick anlegen
-  („+ Partner“, „+ Kind“, „+ Elternteil“); Hochzeits-/Scheidungsdaten je Familie.
-- **Bild je Person**: PNG/GIF/PPM-Datei als Foto hinterlegen (wird auf der Karte
-  und im Editor angezeigt).
-- **Designauswahl**: mehrere Themes (Klassisch, Modern, Natur, Elegant).
-- **Frei wählbarer Hintergrund**: Farbe per Farbdialog oder Bilddatei (gekachelt).
-- **Druck / Export als PDF**: Poster (A0–A3, eine Seite), Buch (A4/A5/US-Letter,
-  mehrseitig gekachelt) oder beliebiges Format; Druck über den Windows-Druckdialog.
-- ** Teilbaum-Ansicht und -Druck**: Ansicht und Export begrenzbar auf alle
+  Titel, Spitzname, Geschlecht, Geburts-/Sterbedatum und -ort, Notizen und beliebig
+  vielen weiteren Ereignissen (Hochzeit, Scheidung, Adoption, Umzug, Beruf …).
+- **Beziehungen & Familien**: Partner, Kinder und Elternteile per Klick oder
+  Rechtsklick-Kontextmenü anlegen; Hochzeits- und Scheidungsdaten direkt pro
+  Partnerschaft bearbeitbar; mehrere Partner/Ehen pro Person möglich.
+- **Foto je Person**: JPG, PNG, GIF, BMP, WEBP als Foto hinterlegen – sichtbar
+  im Editor, auf der Stammbaum-Karte und im PDF-Ausdruck.
+- **Designauswahl**: 6 abgestimmte Themes (*Klassisch, Modern, Natur, Elegant,
+  Pergament, Ozean*).
+- **Frei wählbarer Hintergrund**: Beliebige Hintergrundfarbe per Farbdialog oder
+  eigenes Hintergrundbild.
+- **Druck / Export als PDF & SVG**: Poster (A0–A3, auf 1 Seite eingepasst), Buch
+  (A4/A5/US-Letter, mehrseitig gekachelt) oder **beliebiges Format in mm** im
+  Hoch- oder Querformat; direkter Aufruf des Windows-Druckdialogs.
+- **Teilbaum-Ansicht und -Druck**: Ansicht und Export begrenzbar auf alle
   Nachfahren, alle Vorfahren oder einen Nebenzweig ab der ausgewählten Person.
-- **Speichern/Laden** als JSON (`*.stammbaum.json`), Beispiel siehe
-  `examples/musterfamilie.stammbaum.json`.
-- **Titel und Spitzname** pro Person (z. B. „Dr.“, „Gidi“).
-- **Mehrere Partner/Ehen** pro Person möglich (jede Ehe ist eine eigene Familie).
-- **Suche / Personenliste** mit Filter und Doppelklick-Sprung zur Person auf der Karte.
-- **Statistik**: Anzahl Lebender/Verstorbener, Ø Alter, Ø Lebenserwartung,
-  häufigste Vornamen/Familiennamen/Geburtsorte, Geburtsjahrgänge, Ereignisse.
-- **Zeitstrahl**: alle Ereignisse (Geburten, Todesfälle, Hochzeiten, …) chronologisch.
-- **Dokumente/Medienarchiv** pro Person (z. B. Urkunden-Scans als Dateireferenzen).
-- **Kennwortschutz**: Verschlüsseltes Speichern (`*.stammbaum.enc`, PBKDF2-HMAC-SHA256,
-  HMAC-Integritätsprüfung; nur Standardbibliothek).
-- **Automatisches Backup**: Beim Überschreiben wird die bisherige Datei als
-  `*.backup-JJJJMMTT-HHMMSS` gesichert.
-- **GEDCOM-Import/Export** (Version 5.5.1) für den Austausch mit Ahnenforschungsprogrammen.
-- **Zwei Sprachen**: Deutsch und Englisch (Menü „Language / Sprache“).
+- **Komfortfunktionen**: Rückgängig/Wiederholen (`Strg+Z` / `Strg+Y`), stufenloser
+  Zoom & Einpassen, Suche/Personenliste (`Strg+F`), chronologischer Zeitstrahl,
+  Familienstatistik, Dokumenten-/Urkundenarchiv, Beispiel-Stammbaum.
+- **Sicherheit & Austausch**: JSON-Speicherformat mit automatischen Backups,
+  optionaler Kennwortschutz (`*.stammbaum.enc`, PBKDF2-HMAC-SHA256 + HMAC),
+  GEDCOM-Import/Export (Version 5.5.1), Deutsch & Englisch.
 
 ## Aufbau
 
 ```
-main.py                  Einstiegspunkt
+main.py                  Einstiegspunkt (inkl. Datei-Parameter)
+assets/                  Windows-Anwendungssymbol (icon.ico / icon.png)
+packaging/installer.iss  Inno-Setup-Skript für den Windows-Installer
 stammbaum/
-  app.py                 Tkinter-GUI (Karte, Editor, Dialoge)
-  model.py               Datenmodell + JSON-Persistenz (testbar, GUI-frei)
-  layout.py              Nachfahren-/Ahnen-Layout (GUI-frei)
-  pdfexport.py           PDF-Export Poster/Buch/Teilbaum (GUI-frei, nur Stdlib)
+  app.py                 Tkinter-GUI (Karte, Tab-Editor, Dialoge, Undo/Redo)
+  model.py               Datenmodell, Teilbaum-Filter & JSON-Persistenz
+  layout.py              Nachfahren- & Ahnen-Layout mit orthogonalen Linien
+  pdfexport.py           PDF- & SVG-Export (Poster/Buch/Benutzerdefiniert/Teilbaum)
   gedcom.py              GEDCOM-Import/Export
-  crypto.py              Kennwortschutz (PBKDF2 + HMAC, nur Stdlib)
-  stats.py               Statistik + Zeitstrahl (GUI-frei)
+  crypto.py              Kennwortschutz (PBKDF2 + HMAC)
+  stats.py               Statistik + Zeitstrahl
   i18n.py                Sprachpakete (Deutsch/Englisch)
-  themes.py              Designs + Seitenformate
-tests/test_core.py       Unit-Tests für Modell, Layout, PDF-Export
-examples/                Beispiel-Stammbaum
+  themes.py              6 Designs + Seitenformate
+tests/test_core.py       Unit-Tests
+examples/                Beispiel-Stammbaum (Musterfamilie)
 ```
 
 ## Tests
@@ -69,10 +72,3 @@ examples/                Beispiel-Stammbaum
 ```bash
 python -m unittest discover -s tests -v
 ```
-
-## Hinweise
-
-- Fotos im GUI: Tkinter zeigt ohne Zusatzbibliotheken PNG, GIF, PPM/PGM an
-  (JPEG nur mit installiertem Pillow). Im PDF-Export werden JPEGs direkt eingebettet.
-- Datumsangaben sind Freitext (z. B. „12.06.1974“, „1974“ oder „März 1974“);
-  maschinenlesbare Formen werden zusätzlich für Sortierung/Altersberechnung genutzt.

@@ -17,7 +17,7 @@ MONTHS_DE_NAME = ["Januar", "Februar", "März", "April", "Mai", "Juni",
                   "Juli", "August", "September", "Oktober", "November", "Dezember"]
 
 GEDCOM_EVENT_TAGS = {
-    "Geburt": None, "Tod": None,  # werden über BIRT/DEAT abgebildet
+    "Geburt": None, "Tod": None,          # werden über BIRT/DEAT abgebildet
     "Hochzeit": None, "Scheidung": None,  # familienweit über MARR/DIV
     "Adoption": "ADOP", "Verlobung": "ENGA", "Umzug": "RESI",
     "Taufe": "CHR", "Beruf": "OCCU",
@@ -27,10 +27,14 @@ GEDCOM_EVENT_TAGS = {
 def to_gedcom_date(text: str) -> str:
     m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})\.(\d{4})", text.strip())
     if m:
-        return f"{int(m.group(1))} {MONTHS_DE[int(m.group(2)) - 1]} {m.group(3)}"
+        mon = int(m.group(2))
+        if 1 <= mon <= 12:
+            return f"{int(m.group(1))} {MONTHS_DE[mon - 1]} {m.group(3)}"
     m = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", text.strip())
     if m:
-        return f"{int(m.group(3))} {MONTHS_DE[int(m.group(2)) - 1]} {m.group(1)}"
+        mon = int(m.group(2))
+        if 1 <= mon <= 12:
+            return f"{int(m.group(3))} {MONTHS_DE[mon - 1]} {m.group(1)}"
     m = re.fullmatch(r"(\d{4})", text.strip())
     if m:
         return m.group(1)
@@ -46,9 +50,15 @@ def from_gedcom_date(text: str) -> str:
 
 
 def export_gedcom(tree: FamilyTree) -> str:
-    lines = ["0 HEAD", "1 GEDC", "2 VERS 5.5.1", "2 FORM LINEAGE-LINKED",
-             "1 CHAR UTF-8", "0 @I0@ INDI"]  # Platzhalter, echte Records folgen
-    lines = lines[:5]
+    lines = [
+        "0 HEAD",
+        "1 SOUR GIDEONS_STAMMBAUM",
+        "2 NAME Gideon's Stammbaum",
+        "1 GEDC",
+        "2 VERS 5.5.1",
+        "2 FORM LINEAGE-LINKED",
+        "1 CHAR UTF-8",
+    ]
     indi_ids: dict[str, str] = {}
     for i, p in enumerate(tree.persons.values(), start=1):
         xref = f"@I{i}@"
@@ -84,7 +94,8 @@ def export_gedcom(tree: FamilyTree) -> str:
             lines.append("1 OBJE")
             lines.append(f"2 FILE {doc}")
         if p.notes:
-            lines.append(f"1 NOTE {p.notes}")
+            for idx, note_line in enumerate(p.notes.splitlines()):
+                lines.append(f"{'1 NOTE' if idx == 0 else '2 CONT'} {note_line}")
         for ev in p.events:
             tag = GEDCOM_EVENT_TAGS.get(ev.kind)
             if tag:
@@ -102,10 +113,11 @@ def export_gedcom(tree: FamilyTree) -> str:
                     lines.append(f"2 DATE {to_gedcom_date(ev.date)}")
                 if ev.place:
                     lines.append(f"2 PLAC {ev.place}")
-    fam_ids: dict[str, str] = {}
+                if ev.note:
+                    lines.append(f"2 NOTE {ev.note}")
+
     for i, f in enumerate(tree.families.values(), start=1):
         xref = f"@F{i}@"
-        fam_ids[f.id] = xref
         lines.append(f"0 {xref} FAM")
         for pid in f.partner_ids:
             role = "HUSB" if tree.persons.get(pid, Person()).gender == "m" else "WIFE"
@@ -120,9 +132,12 @@ def export_gedcom(tree: FamilyTree) -> str:
                 lines.append(f"2 DATE {to_gedcom_date(f.marriage_date)}")
             if f.marriage_place:
                 lines.append(f"2 PLAC {f.marriage_place}")
-        if f.divorce_date:
+        if f.divorce_date or f.divorce_place:
             lines.append("1 DIV")
-            lines.append(f"2 DATE {to_gedcom_date(f.divorce_date)}")
+            if f.divorce_date:
+                lines.append(f"2 DATE {to_gedcom_date(f.divorce_date)}")
+            if f.divorce_place:
+                lines.append(f"2 PLAC {f.divorce_place}")
         if f.note:
             lines.append(f"1 NOTE {f.note}")
     lines.append("0 TRLR")
@@ -152,6 +167,7 @@ def import_gedcom(text: str) -> FamilyTree:
         if m and m.group(1) == "0":
             current_tag = m.group(3)
             current = m.group(2)
+            sub_tag = None
             if current_tag == "INDI":
                 new_indi(current)
             elif current_tag == "FAM":
@@ -169,6 +185,7 @@ def import_gedcom(text: str) -> FamilyTree:
             if current_tag == "INDI" and current in indi:
                 p = indi[current]
                 if tag == "NAME":
+                    sub_tag = "NAME"
                     nm = re.match(r"^(.*?)/([^/]*)/", value)
                     if nm:
                         p.given_names = nm.group(1).strip()
@@ -184,12 +201,18 @@ def import_gedcom(text: str) -> FamilyTree:
                 elif tag == "DEAT":
                     sub_tag = "DEAT"
                 elif tag == "NOTE":
+                    sub_tag = "NOTE"
                     p.notes = value
                 elif tag == "OBJE":
                     sub_tag = "OBJE"
                 elif tag in ("ADOP", "ENGA", "RESI", "CHR", "OCCU"):
-                    sub_tag = ("Adoption" if tag == "ADOP" else "Verlobung" if tag == "ENGA"
-                               else "Umzug" if tag == "RESI" else "Taufe" if tag == "CHR" else "Beruf")
+                    sub_tag = (
+                        "Adoption" if tag == "ADOP"
+                        else "Verlobung" if tag == "ENGA"
+                        else "Umzug" if tag == "RESI"
+                        else "Taufe" if tag == "CHR"
+                        else "Beruf"
+                    )
                     indi[current].events.append(Event(kind=sub_tag))
                 elif tag == "EVEN":
                     sub_tag = "EVEN"
@@ -212,7 +235,17 @@ def import_gedcom(text: str) -> FamilyTree:
         elif level == 2 and sub_tag:
             if current_tag == "INDI" and current in indi:
                 p = indi[current]
-                if sub_tag == "BIRT":
+                if sub_tag == "NAME":
+                    if tag == "SURN" and value and value != p.surname:
+                        p.birth_name = value
+                    elif tag == "GIVN" and value and not p.given_names:
+                        p.given_names = value
+                elif sub_tag == "NOTE":
+                    if tag == "CONT":
+                        p.notes += "\n" + value
+                    elif tag == "CONC":
+                        p.notes += value
+                elif sub_tag == "BIRT":
                     if tag == "DATE":
                         p.birth_date = from_gedcom_date(value)
                     elif tag == "PLAC":
@@ -253,16 +286,16 @@ def import_gedcom(text: str) -> FamilyTree:
                         f.marriage_date = from_gedcom_date(value)
                     elif tag == "PLAC":
                         f.marriage_place = value
-                elif sub_tag == "DIV" and tag == "DATE":
-                    f.divorce_date = from_gedcom_date(value)
+                elif sub_tag == "DIV":
+                    if tag == "DATE":
+                        f.divorce_date = from_gedcom_date(value)
+                    elif tag == "PLAC":
+                        f.divorce_place = value
 
     xref_to_id = {xref: p.id for xref, p in indi.items()}
     for xref, links in fam_links.items():
         f = fam_records[xref]
         f.partner_ids = [xref_to_id[x] for x in links["husb"] + links["wife"] if x in xref_to_id]
         f.child_ids = [xref_to_id[x] for x in links["chil"] if x in xref_to_id]
-    tree.root_ids = [p.id for p in tree.persons.values()
-                     if not tree.parent_families(p.id)][:1]
-    if not tree.root_ids and tree.persons:
-        tree.root_ids = [next(iter(tree.persons))]
+    tree.root_ids = tree.top_roots()
     return tree
