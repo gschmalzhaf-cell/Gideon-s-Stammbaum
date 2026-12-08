@@ -28,8 +28,12 @@ from stammbaum.ai_assistant import (
 )
 from stammbaum.analysis import (
     ANNIVERSARY_NAMES,
+    GERMAN_MONTHS,
     check_plausibility,
+    export_birthday_calendar_html,
+    export_birthdays_ics,
     find_relationship,
+    monthly_birthday_list,
     upcoming_calendar,
 )
 from stammbaum.bundle import export_bundle, import_bundle
@@ -1786,6 +1790,277 @@ class TestV13ArtisticPdfAndSvgExport(unittest.TestCase):
             raw_tile = pdf_tile.read_bytes()
             self.assertTrue(raw_tile.startswith(b"%PDF-1.4"))
             self.assertIn("Kachel R1/S1", _decompress_pdf_streams(raw_tile))
+
+
+class TestV14Features(unittest.TestCase):
+    """v1.4.0 Tests: Altersreihenfolge, Patriarch/Matriarchin, Geburtstagskalender & Chronik."""
+
+    def _build_unordered_children_tree(self):
+        tree = FamilyTree()
+        pat = tree.add_person(
+            Person(
+                given_names="Heinrich",
+                surname="Althaus",
+                gender="m",
+                birth_date="14.03.1945",
+                death_date="20.11.2015",
+            )
+        )
+        mat = tree.add_person(
+            Person(
+                given_names="Elisabeth",
+                birth_name="Berger",
+                surname="Althaus",
+                gender="f",
+                birth_date="22.07.1948",
+            )
+        )
+        # Kinder bewusst unsortiert anlegen: 1985, 1972, 1979 + undatiert
+        c1985 = tree.add_person(
+            Person(given_names="Clara", surname="Althaus", gender="f", birth_date="05.11.1985")
+        )
+        c1972 = tree.add_person(
+            Person(given_names="Anton", surname="Althaus", gender="m", birth_date="10.02.1972")
+        )
+        c_undated = tree.add_person(
+            Person(given_names="Undat", surname="Althaus", gender="m", birth_date="")
+        )
+        c1979 = tree.add_person(
+            Person(given_names="Berta", surname="Althaus", gender="f", birth_date="19.06.1979")
+        )
+        fam = tree.add_family(
+            Family(
+                partner_ids=[pat.id, mat.id],
+                child_ids=[c1985.id, c1972.id, c_undated.id, c1979.id],
+                marriage_date="12.05.1970",
+                marriage_place="München",
+            )
+        )
+        return tree, pat, mat, fam, c1972, c1979, c1985, c_undated
+
+    def test_sorted_child_ids_oldest_first_and_twins_adjacent(self):
+        tree, pat, mat, fam, c1972, c1979, c1985, c_undated = self._build_unordered_children_tree()
+        self.assertEqual(
+            tree.sorted_child_ids(fam),
+            [c1972.id, c1979.id, c1985.id, c_undated.id],
+        )
+
+        # Zwillinge hinzufügen: Zwilling A (1975) und Zwilling B (undatiert) müssen nebeneinander bleiben
+        tw_a = tree.add_person(
+            Person(given_names="Max", surname="Althaus", gender="m", birth_date="03.04.1975")
+        )
+        tw_b = tree.add_person(
+            Person(given_names="Moritz", surname="Althaus", gender="m", birth_date="")
+        )
+        fam.child_ids.extend([tw_b.id, tw_a.id])
+        fam.twin_groups.append([tw_a.id, tw_b.id])
+
+        ordered = tree.sorted_child_ids(fam)
+        self.assertEqual(ordered[0], c1972.id)
+        # Zwillinge liegen zwischen 1972 und 1979 und direkt nebeneinander
+        idx_a = ordered.index(tw_a.id)
+        idx_b = ordered.index(tw_b.id)
+        self.assertEqual(abs(idx_a - idx_b), 1)
+        self.assertGreater(min(idx_a, idx_b), ordered.index(c1972.id))
+        self.assertLess(max(idx_a, idx_b), ordered.index(c1979.id))
+        self.assertEqual(ordered[-1], c_undated.id)
+
+    def test_patriarch_matriarch_and_main_lineage_generations(self):
+        tree, pat, mat, fam, c1972, c1979, c1985, c_undated = self._build_unordered_children_tree()
+        # Ehepartner & Enkel für ältestes Kind Anton (1972)
+        sp_anton = tree.add_person(
+            Person(given_names="Sabine", surname="Althaus", gender="f", birth_date="14.08.1974")
+        )
+        gc_young = tree.add_person(
+            Person(given_names="Lukas", surname="Althaus", gender="m", birth_date="02.09.2005")
+        )
+        gc_old = tree.add_person(
+            Person(given_names="Emma", surname="Althaus", gender="f", birth_date="18.01.2000")
+        )
+        fam_anton = tree.add_family(
+            Family(
+                partner_ids=[c1972.id, sp_anton.id],
+                child_ids=[gc_young.id, gc_old.id],
+                marriage_date="20.06.1998",
+            )
+        )
+
+        # view="all": startet beim ältesten Gründungspaar Patriarch (m) & Matriarchin (f)
+        p_all, m_all, f_all = tree.patriarch_matriarch(view="all")
+        self.assertIsNotNone(p_all)
+        self.assertIsNotNone(m_all)
+        self.assertEqual(p_all.id, pat.id)
+        self.assertEqual(m_all.id, mat.id)
+        self.assertEqual(f_all.id, fam.id)
+
+        gens_all = tree.main_lineage_generations(view="all")
+        self.assertGreaterEqual(len(gens_all), 3)
+        self.assertEqual([p.id for p in gens_all[0]], [pat.id, mat.id])
+        self.assertEqual(
+            [p.id for p in gens_all[1]],
+            [c1972.id, c1979.id, c1985.id, c_undated.id],
+        )
+        self.assertEqual([p.id for p in gens_all[2]], [gc_old.id, gc_young.id])
+
+        # Zweig-Ansicht (view="descendants" mit focus_id=c1972.id) startet beim gewählten Paar
+        p_br, m_br, f_br = tree.patriarch_matriarch(focus_id=c1972.id, view="descendants")
+        self.assertIsNotNone(p_br)
+        self.assertIsNotNone(m_br)
+        self.assertEqual(p_br.id, c1972.id)
+        self.assertEqual(m_br.id, sp_anton.id)
+        self.assertEqual(f_br.id, fam_anton.id)
+
+        gens_br = tree.main_lineage_generations(focus_id=c1972.id, view="descendants")
+        self.assertEqual([p.id for p in gens_br[0]], [c1972.id, sp_anton.id])
+        self.assertEqual([p.id for p in gens_br[1]], [gc_old.id, gc_young.id])
+
+    def test_layouts_and_branch_pages_oldest_first(self):
+        tree, pat, mat, fam, c1972, c1979, c1985, _ = self._build_unordered_children_tree()
+
+        roots = tree.top_roots()
+        # Classic & tree_up: 1972.x < 1979.x < 1985.x
+        for style in ("classic", "tree_up"):
+            lay = layout_for_view(tree, roots, view="all", layout_style=style)
+            by_id = {n.person_id: n for n in lay.nodes}
+            self.assertLess(by_id[c1972.id].x, by_id[c1979.id].x, f"style={style}")
+            self.assertLess(by_id[c1979.id].x, by_id[c1985.id].x, f"style={style}")
+
+        # Horizontal: 1972.y < 1979.y < 1985.y
+        lay_h = layout_for_view(tree, roots, view="all", layout_style="horizontal")
+        by_id_h = {n.person_id: n for n in lay_h.nodes}
+        self.assertLess(by_id_h[c1972.id].y, by_id_h[c1979.id].y)
+        self.assertLess(by_id_h[c1979.id].y, by_id_h[c1985.id].y)
+
+        # Zweig-Seiten (split_tree_into_branches) in Altersreihenfolge ältestes -> jüngstes Kind
+        for idx, child in enumerate((c1985, c1972, c1979)):
+            sp = tree.add_person(
+                Person(given_names=f"Partner{idx}", surname="Test", gender="m", birth_date="1975")
+            )
+            k1 = tree.add_person(
+                Person(given_names=f"Enkel{idx}a", surname="Althaus", gender="f", birth_date="2001")
+            )
+            k2 = tree.add_person(
+                Person(given_names=f"Enkel{idx}b", surname="Althaus", gender="m", birth_date="2004")
+            )
+            tree.add_family(Family(partner_ids=[child.id, sp.id], child_ids=[k1.id, k2.id]))
+
+        pages = split_tree_into_branches(tree, root_ids=roots, max_persons_per_page=4)
+        self.assertGreaterEqual(len(pages), 4)
+        branch_titles = [pg["title"] for pg in pages[1:]]
+        pos_anton = next(i for i, t in enumerate(branch_titles) if "Anton" in t)
+        pos_berta = next(i for i, t in enumerate(branch_titles) if "Berta" in t)
+        pos_clara = next(i for i, t in enumerate(branch_titles) if "Clara" in t)
+        self.assertLess(pos_anton, pos_berta)
+        self.assertLess(pos_berta, pos_clara)
+
+    def test_birthday_calendar_apis_monthly_ics_html(self):
+        tree, pat, mat, fam, c1972, c1979, c1985, _ = self._build_unordered_children_tree()
+
+        # 1) monthly_birthday_list: immer 12 Monate, include_deceased=False vs True
+        months_living = monthly_birthday_list(tree, include_deceased=False, reference_year=2026)
+        self.assertEqual(len(months_living), 12)
+        self.assertEqual([m["month"] for m in months_living], list(range(1, 13)))
+        self.assertEqual([m["month_name"] for m in months_living], GERMAN_MONTHS)
+        living_ids = {e["person_id"] for m in months_living for e in m["entries"]}
+        self.assertNotIn(pat.id, living_ids)  # verstorben
+        self.assertIn(mat.id, living_ids)
+        self.assertIn(c1972.id, living_ids)
+        self.assertIn(c1979.id, living_ids)
+        self.assertIn(c1985.id, living_ids)
+
+        months_all = monthly_birthday_list(tree, include_deceased=True, reference_year=2026)
+        all_ids = {e["person_id"] for m in months_all for e in m["entries"]}
+        self.assertIn(pat.id, all_ids)
+        march_entries = months_all[2]["entries"]
+        self.assertTrue(any(e["person_id"] == pat.id and e["deceased"] for e in march_entries))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 2) export_birthdays_ics: RFC 5545, BEGIN:VCALENDAR, RRULE:FREQ=YEARLY, CRLF
+            ics_path = tmp_path / "geburtstage.ics"
+            export_birthdays_ics(tree, ics_path, include_deceased=True, include_anniversaries=True)
+            raw_ics = ics_path.read_bytes()
+            self.assertIn(b"\r\n", raw_ics)
+            # Keine nackten LF ohne vorangehendes CR
+            self.assertNotIn(b"\n", raw_ics.replace(b"\r\n", b""))
+            ics_text = raw_ics.decode("utf-8")
+            self.assertTrue(ics_text.startswith("BEGIN:VCALENDAR\r\n"))
+            self.assertIn("END:VCALENDAR", ics_text)
+            self.assertIn("RRULE:FREQ=YEARLY", ics_text)
+            self.assertIn("Anton Althaus", ics_text)
+            self.assertIn("Heinrich Althaus", ics_text)
+
+            # 3) export_birthday_calendar_html: alle 12 deutschen Monate + Theme-HTML
+            html_path = tmp_path / "kalender.html"
+            export_birthday_calendar_html(
+                tree,
+                html_path,
+                theme_name="Lebensbaum",
+                include_deceased=True,
+                include_anniversaries=True,
+                title="Familie Althaus – Geburtstagskalender",
+            )
+            html_text = html_path.read_text(encoding="utf-8")
+            self.assertIn("<!DOCTYPE html>", html_text)
+            self.assertIn("Familie Althaus – Geburtstagskalender", html_text)
+            for month_name in GERMAN_MONTHS:
+                self.assertIn(month_name, html_text)
+            self.assertIn("Anton Althaus", html_text)
+            self.assertIn("Elisabeth", html_text)
+
+    def test_chronicle_html_patriarch_first_and_branch_focus(self):
+        tree, pat, mat, fam, c1972, c1979, c1985, _ = self._build_unordered_children_tree()
+        sp_berta = tree.add_person(
+            Person(given_names="Thomas", surname="Klein", gender="m", birth_date="01.04.1977")
+        )
+        kid_b2 = tree.add_person(
+            Person(given_names="Noah", surname="Klein", gender="m", birth_date="15.08.2008")
+        )
+        kid_b1 = tree.add_person(
+            Person(given_names="Mia", surname="Klein", gender="f", birth_date="10.03.2003")
+        )
+        tree.add_family(
+            Family(partner_ids=[c1979.id, sp_berta.id], child_ids=[kid_b2.id, kid_b1.id])
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # view="all" (Offline-Chronik): Patriarch & Matriarchin zuerst, Kinder älteste -> jüngste
+            out_all = generate_chronicle_html(
+                tree,
+                tmp_path / "chronik_all.html",
+                view="all",
+                config=None,
+                use_ai=False,
+            )
+            html_all = out_all.read_text(encoding="utf-8")
+            pos_pat = html_all.index("Heinrich Althaus")
+            pos_mat = html_all.index("Elisabeth")
+            pos_anton = html_all.index("Anton Althaus")
+            pos_berta = html_all.index("Berta Althaus")
+            pos_clara = html_all.index("Clara Althaus")
+            self.assertLess(pos_pat, pos_anton)
+            self.assertLess(pos_mat, pos_anton)
+            self.assertLess(pos_anton, pos_berta)
+            self.assertLess(pos_berta, pos_clara)
+
+            # Zweig-Ansicht (view="descendants" mit focus_id=c1979.id): öffnet mit gewählter Fokus-Person
+            out_branch = generate_chronicle_html(
+                tree,
+                tmp_path / "chronik_branch.html",
+                focus_id=c1979.id,
+                view="descendants",
+                config=None,
+                use_ai=False,
+            )
+            html_branch = out_branch.read_text(encoding="utf-8")
+            pos_berta_br = html_branch.index("Berta Althaus")
+            pos_mia = html_branch.index("Mia Klein")
+            pos_noah = html_branch.index("Noah Klein")
+            self.assertLess(pos_berta_br, pos_mia)
+            self.assertLess(pos_mia, pos_noah)
 
 
 if __name__ == "__main__":

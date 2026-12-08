@@ -1045,11 +1045,118 @@ def _estimate_generations(tree: FamilyTree) -> int:
     return max((depth(pid, set()) for pid in tree.persons), default=1)
 
 
-def _tree_summary_for_ai(tree: FamilyTree, title: str) -> str:
-    persons_sorted = _sorted_persons(tree)
-    lines: list[str] = [f"Titel: {title}", f"Personen: {len(tree.persons)}, Familien: {len(tree.families)}"]
+def _ordered_families_for_chronicle(
+    tree: FamilyTree,
+    founding_fam: Family | None,
+    lineage_gens: list[list[Person]],
+) -> list[Family]:
+    """Ordnet Familien ab Gründungsfamilie entlang der direkten Hauptlinie."""
+    ordered: list[Family] = []
+    seen: set[str] = set()
+    if founding_fam is not None and founding_fam.id in tree.families:
+        ordered.append(founding_fam)
+        seen.add(founding_fam.id)
+    for gen in lineage_gens:
+        for person in gen:
+            for fam in tree.partner_families(person.id):
+                if fam.id not in seen:
+                    seen.add(fam.id)
+                    ordered.append(fam)
+    for fam in tree.families.values():
+        if fam.id not in seen:
+            seen.add(fam.id)
+            ordered.append(fam)
+    return ordered
+
+
+def _ordered_persons_for_chronicle(
+    tree: FamilyTree,
+    lineage_gens: list[list[Person]],
+) -> list[Person]:
+    """Ordnet Personen ab Stammeltern / Hauptlinie (Kinder älteste -> jüngste), danach übrige."""
+    ordered: list[Person] = []
+    seen: set[str] = set()
+    for gen in lineage_gens:
+        for person in gen:
+            if person.id not in seen and person.id in tree.persons:
+                seen.add(person.id)
+                ordered.append(person)
+        # Partner dieser Generation direkt im Anschluss aufführen
+        for person in gen:
+            for sp in tree.spouses(person.id):
+                if sp.id not in seen and sp.id in tree.persons:
+                    seen.add(sp.id)
+                    ordered.append(sp)
+    for person in _sorted_persons(tree):
+        if person.id not in seen:
+            seen.add(person.id)
+            ordered.append(person)
+    return ordered
+
+
+def _sorted_children_of_person(tree: FamilyTree, pid: str) -> list[Person]:
+    """Liefert alle Kinder einer Person in Reihenfolge älteste -> jüngste."""
+    result: list[Person] = []
+    seen: set[str] = set()
+    for fam in tree.families_with_children(pid):
+        for cid in tree.sorted_child_ids(fam):
+            if cid in tree.persons and cid not in seen:
+                seen.add(cid)
+                result.append(tree.persons[cid])
+    return result
+
+
+def _tree_summary_for_ai(
+    tree: FamilyTree,
+    title: str,
+    focus_id: str | None = None,
+    view: str = "all",
+) -> str:
+    patriarch, matriarch, founding_fam = tree.patriarch_matriarch(focus_id, view)
+    lineage_gens = tree.main_lineage_generations(focus_id, view)
+    is_branch_view = bool(focus_id and view != "all" and focus_id in tree.persons)
+
+    lines: list[str] = [
+        f"Titel: {title}",
+        f"Ansicht: {_VIEW_LABELS.get(view, view)}",
+        f"Personen: {len(tree.persons)}, Familien: {len(tree.families)}",
+    ]
+
+    if patriarch is not None or matriarch is not None:
+        heading = (
+            "\nAusgangspunkt des gewählten Familienzweigs:"
+            if is_branch_view
+            else "\nStammeltern (Patriarch & Matriarchin der Hauptfamilie):"
+        )
+        lines.append(heading)
+        if patriarch is not None:
+            role = "Fokus / Patriarch" if is_branch_view else "Patriarch / Stammvater"
+            lines.append(f"- {role}: {patriarch.full_name()} ({patriarch.life_span()})")
+        if matriarch is not None:
+            role = "Partnerin / Partner" if is_branch_view else "Matriarchin / Stammmutter"
+            lines.append(f"- {role}: {matriarch.full_name()} ({matriarch.life_span()})")
+        if founding_fam is not None and (founding_fam.marriage_date or founding_fam.marriage_place):
+            m_info = founding_fam.marriage_date or "?"
+            if founding_fam.marriage_place:
+                m_info += f" in {founding_fam.marriage_place}"
+            lines.append(f"- Verbindung: {_relation_label(founding_fam)}, Heirat {m_info}")
+
+    if lineage_gens:
+        lines.append("\nDirekte Hauptlinie nach Generationen (Kinder jeweils Älteste -> Jüngste):")
+        for gen_idx, gen_persons in enumerate(lineage_gens, start=1):
+            gen_entries: list[str] = []
+            for p in gen_persons:
+                seg = f"{p.full_name()} ({p.life_span()})"
+                if gen_idx > 1:
+                    spouses = tree.spouses(p.id)
+                    if spouses:
+                        seg += " [Partner: " + ", ".join(sp.full_name() for sp in spouses) + "]"
+                gen_entries.append(seg)
+            lines.append(f"- Generation {gen_idx}: " + "; ".join(gen_entries))
+
+    persons_ordered = _ordered_persons_for_chronicle(tree, lineage_gens)
     lines.append("\nPersonen:")
-    for p in persons_sorted[:80]:
+    for p in persons_ordered[:80]:
         parts = [p.full_name()]
         changes = p.display_name_changes()
         if changes:
@@ -1063,10 +1170,11 @@ def _tree_summary_for_ai(tree: FamilyTree, title: str) -> str:
         lines.append("- " + " | ".join(parts))
 
     if tree.families:
-        lines.append("\nFamilien:")
-        for fam in list(tree.families.values())[:50]:
+        lines.append("\nFamilien (Kinder jeweils Älteste -> Jüngste):")
+        ordered_fams = _ordered_families_for_chronicle(tree, founding_fam, lineage_gens)
+        for fam in ordered_fams[:50]:
             partners = [tree.persons[pid].full_name() for pid in fam.partner_ids if pid in tree.persons]
-            children = [tree.persons[cid].full_name() for cid in fam.child_ids if cid in tree.persons]
+            children = [tree.persons[cid].full_name() for cid in tree.sorted_child_ids(fam) if cid in tree.persons]
             rel = _relation_label(fam)
             seg = f"{' & '.join(partners) or 'Unbekannt'} ({rel}"
             if fam.marriage_date:
@@ -1075,7 +1183,7 @@ def _tree_summary_for_ai(tree: FamilyTree, title: str) -> str:
                     seg += f" in {fam.marriage_place}"
             seg += ")"
             if children:
-                seg += f" -> Kinder: {', '.join(children)}"
+                seg += f" -> Kinder (älteste -> jüngste): {', '.join(children)}"
             if fam.twin_groups:
                 twin_strs = [
                     " & ".join(tree.persons[cid].full_name() for cid in grp if cid in tree.persons)
@@ -1088,14 +1196,38 @@ def _tree_summary_for_ai(tree: FamilyTree, title: str) -> str:
     return "\n".join(lines)
 
 
-def _generate_ai_narrative(tree: FamilyTree, title: str, config: AIConfig) -> str:
-    summary = _tree_summary_for_ai(tree, title)
+_summarize_tree_for_ai = _tree_summary_for_ai
+
+
+def _generate_ai_narrative(
+    tree: FamilyTree,
+    title: str,
+    config: AIConfig,
+    focus_id: str | None = None,
+    view: str = "all",
+) -> str:
+    summary = _tree_summary_for_ai(tree, title, focus_id=focus_id, view=view)
+    is_branch_view = bool(focus_id and view != "all" and focus_id in tree.persons)
+    if is_branch_view:
+        structure_rule = (
+            "- Beginne die Chronik mit der gewählten Fokusperson bzw. dem gewählten Paar als Ausgangspunkt "
+            "und erzähle ausschließlich diesen ausgewählten Familienzweig Generation für Generation.\n"
+        )
+    else:
+        structure_rule = (
+            "- Beginne die Familienchronik IMMER mit den Stammeltern (Patriarch und Matriarchin) "
+            "als Gründungspaar der Hauptfamilie.\n"
+            "- Erzähle anschließend die direkte Blutlinie / Hauptfamilie Generation für Generation "
+            "von oben nach unten.\n"
+        )
     system_prompt = (
         "Du bist ein erfahrener deutscher Familienchronist. Verfasse für ein gedrucktes "
         "Familienbuch eine warmherzige, literarisch ansprechende Einleitung und kurze "
         "Kapitelzusammenfassungen (ca. 3 bis 5 Absätze auf Deutsch).\n"
         "Regeln:\n"
         "- Nutze ausschließlich die übergebenen Stammbaumdaten und erfinde keine neuen Fakten.\n"
+        f"{structure_rule}"
+        "- Nenne alle Kinder innerhalb jeder Familie konsequent chronologisch vom ältesten zum jüngsten Kind.\n"
         "- Strukturiere den Text mit 2 bis 3 klaren Zwischenüberschriften (beginne jede "
         "Zwischenüberschrift mit '## ').\n"
         "- Verwende keinen sonstigen Markdown-Code, keine Tabellen und keine Aufzählungslisten."
@@ -1135,33 +1267,101 @@ def _narrative_to_html(narrative_text: str) -> str:
     return "\n".join(blocks)
 
 
-def _offline_overview_html(tree: FamilyTree, years: list[int], places: list[str], surnames: list[str]) -> str:
+def _offline_overview_html(
+    tree: FamilyTree,
+    years: list[int],
+    places: list[str],
+    surnames: list[str],
+    focus_id: str | None = None,
+    view: str = "all",
+) -> str:
     p_count = len(tree.persons)
     f_count = len(tree.families)
     gens = _estimate_generations(tree)
+
+    patriarch, matriarch, founding_fam = tree.patriarch_matriarch(focus_id, view)
+    lineage_gens = tree.main_lineage_generations(focus_id, view)
+    is_branch_view = bool(focus_id and view != "all" and focus_id in tree.persons)
+
+    blocks: list[str] = []
+
+    if patriarch is not None or matriarch is not None:
+        def _person_link(person: Person) -> str:
+            span = f" ({html.escape(person.life_span())})" if (person.birth_date or person.death_date) else ""
+            return f'<a href="#person-{html.escape(person.id)}"><strong>{html.escape(person.full_name())}</strong></a>{span}'
+
+        if is_branch_view:
+            blocks.append('<h3 class="narrative-sub">Ausgangspunkt des gew&auml;hlten Familienzweigs</h3>')
+            if patriarch is not None and matriarch is not None:
+                intro = (
+                    f"Diese Chronik widmet sich dem gew&auml;hlten Familienzweig rund um "
+                    f"{_person_link(patriarch)} und {_person_link(matriarch)}."
+                )
+            else:
+                starter = patriarch or matriarch
+                assert starter is not None
+                intro = f"Diese Chronik widmet sich dem gew&auml;hlten Familienzweig rund um {_person_link(starter)}."
+        else:
+            blocks.append('<h3 class="narrative-sub">Stammeltern &amp; Ursprung der Hauptfamilie</h3>')
+            if patriarch is not None and matriarch is not None:
+                intro = (
+                    f"Am Anfang dieser Familienchronik stehen die Stammeltern "
+                    f"{_person_link(patriarch)} und {_person_link(matriarch)} "
+                    f"als Gr&uuml;ndungspaar der Hauptfamilie."
+                )
+            else:
+                starter = patriarch or matriarch
+                assert starter is not None
+                intro = (
+                    f"Am Anfang dieser Familienchronik steht {_person_link(starter)} "
+                    f"als Ursprung der dokumentierten Hauptfamilie."
+                )
+
+        if founding_fam is not None and (founding_fam.marriage_date or founding_fam.marriage_place):
+            m_bits = [x for x in (founding_fam.marriage_date, founding_fam.marriage_place) if x]
+            intro += f" Ihre Verbindung ist mit dem Datum bzw. Ort <em>{html.escape(' · '.join(m_bits))}</em> &uuml;berliefert."
+        blocks.append(f"<p>{intro}</p>")
+
+    if len(lineage_gens) > 1:
+        blocks.append('<h3 class="narrative-sub">Direkte Hauptlinie nach Generationen</h3>')
+        gen_sentences: list[str] = []
+        for idx, gen_persons in enumerate(lineage_gens[1:], start=2):
+            names_html = ", ".join(
+                f'<a href="#person-{html.escape(p.id)}">{html.escape(p.full_name())}</a>'
+                + (f" <span class=\"muted\">(* {html.escape(p.birth_date)})</span>" if p.birth_date else "")
+                for p in gen_persons
+            )
+            gen_sentences.append(f"<strong>{idx}. Generation:</strong> {names_html}.")
+        blocks.append(
+            "<p>In der direkten Linie folgen die Nachkommen Generation f&uuml;r Generation "
+            "(Kinder jeweils vom &auml;ltesten zum j&uuml;ngsten Kind geordnet): "
+            + " ".join(gen_sentences)
+            + "</p>"
+        )
 
     parts: list[str] = [
         f"Diese Familienchronik dokumentiert <strong>{p_count}</strong> "
         f"{'Person' if p_count == 1 else 'Personen'} in <strong>{f_count}</strong> "
         f"{'Familienverbindung' if f_count == 1 else 'Familienverbindungen'} "
-        f"über <strong>{gens}</strong> {'Generation' if gens == 1 else 'Generationen'}."
+        f"&uuml;ber <strong>{gens}</strong> {'Generation' if gens == 1 else 'Generationen'}."
     ]
     if years:
         if min(years) == max(years):
             parts.append(f"Die erfassten Lebensdaten konzentrieren sich auf das Jahr <strong>{min(years)}</strong>.")
         else:
             parts.append(
-                f"Die überlieferten Zeitzeugnisse erstrecken sich von <strong>{min(years)}</strong> "
+                f"Die &uuml;berlieferten Zeitzeugnisse erstrecken sich von <strong>{min(years)}</strong> "
                 f"bis <strong>{max(years)}</strong>."
             )
     if surnames:
         top_names = ", ".join(html.escape(s) for s in surnames[:6])
-        parts.append(f"Prägende Familiennamen dieser Chronik sind insbesondere <em>{top_names}</em>.")
+        parts.append(f"Pr&auml;gende Familiennamen dieser Chronik sind insbesondere <em>{top_names}</em>.")
     if places:
         top_places = ", ".join(html.escape(pl) for pl in places[:6])
-        parts.append(f"Wichtige Lebens- und Wirkungsstationen führen unter anderem nach {top_places}.")
+        parts.append(f"Wichtige Lebens- und Wirkungsstationen f&uuml;hren unter anderem nach {top_places}.")
 
-    return "<p>" + " ".join(parts) + "</p>"
+    blocks.append("<p>" + " ".join(parts) + "</p>")
+    return "\n".join(blocks)
 
 
 def generate_chronicle_html(
@@ -1179,7 +1379,10 @@ def generate_chronicle_html(
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    persons_sorted = _sorted_persons(sub)
+    patriarch, matriarch, founding_fam = sub.patriarch_matriarch(focus_id, view)
+    lineage_gens = sub.main_lineage_generations(focus_id, view)
+    persons_sorted = _ordered_persons_for_chronicle(sub, lineage_gens)
+    families_ordered = _ordered_families_for_chronicle(sub, founding_fam, lineage_gens)
     timeline = _collect_timeline(sub)
     gens = _estimate_generations(sub)
 
@@ -1202,7 +1405,7 @@ def generate_chronicle_html(
     top_surnames = [k for k, _ in sorted(surname_counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))]
     top_places = [k for k, _ in sorted(place_counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))]
 
-    focus_person = sub.get_person(focus_id) if focus_id else None
+    focus_person = sub.get_person(focus_id) if (focus_id and view != "all") else None
     if focus_person:
         book_title = f"Familienchronik – {focus_person.full_name()}"
         book_subtitle = _VIEW_LABELS.get(view, "Familienbuch")
@@ -1220,17 +1423,17 @@ def generate_chronicle_html(
     ai_used = False
     narrative_html = ""
     if use_ai and config is not None and config.has_api_key() and sub.persons:
-        narrative_text = _generate_ai_narrative(sub, book_title, config)
+        narrative_text = _generate_ai_narrative(sub, book_title, config, focus_id=focus_id, view=view)
         narrative_html = _narrative_to_html(narrative_text)
         ai_used = True
     else:
-        narrative_html = _offline_overview_html(sub, years, top_places, top_surnames)
+        narrative_html = _offline_overview_html(sub, years, top_places, top_surnames, focus_id=focus_id, view=view)
 
-    # Familienübersicht bauen
+    # Familienübersicht bauen (Gründungsfamilie & Hauptlinie zuerst, Kinder älteste -> jüngste)
     family_cards_html: list[str] = []
-    for idx, fam in enumerate(sub.families.values(), start=1):
+    for idx, fam in enumerate(families_ordered, start=1):
         partners = [sub.persons[pid] for pid in fam.partner_ids if pid in sub.persons]
-        children = [sub.persons[cid] for cid in fam.child_ids if cid in sub.persons]
+        children = [sub.persons[cid] for cid in sub.sorted_child_ids(fam) if cid in sub.persons]
         rel_label = _relation_label(fam)
 
         partner_links = " &amp; ".join(
@@ -1290,7 +1493,7 @@ def generate_chronicle_html(
             f'</article>'
         )
 
-    # Personenkarten bauen
+    # Personenkarten bauen (Patriarch & Matriarchin / direkte Hauptlinie zuerst)
     person_cards_html: list[str] = []
     for p in persons_sorted:
         if p.gender == "m":
@@ -1367,7 +1570,7 @@ def generate_chronicle_html(
             )
             rel_rows.append(f'<div><span class="fact-label">Partner:</span> {links}</div>')
 
-        children = sub.children(p.id)
+        children = _sorted_children_of_person(sub, p.id)
         if children:
             links = ", ".join(
                 f'<a href="#person-{html.escape(x.id)}">{html.escape(x.full_name())}</a>'

@@ -4,11 +4,17 @@ Windows-Desktop-Software zum einfachen Erfassen, Gestalten und Drucken des eigen
 
 ## Installation unter Windows (empfohlen)
 
-1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.3.0.exe`** herunterladen.
+1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.4.0.exe`** herunterladen.
 2. Doppelklicken und dem Installations-Assistenten folgen (keine Python-Installation und standardmäßig keine Administratorrechte nötig).
 3. Über das Startmenü oder die Desktop-Verknüpfung starten.
 
 Alternativ steht im Release auch eine **Portable-ZIP-Version** bereit (einfach entpacken und `GideonsStammbaum.exe` starten).
+
+## Neu in Version 1.4.0
+
+- **Komfortables Mausrad-Scrollen im gesamten Editor**: Alle drei Editor-Tabs (*Person*, *Familie & Ereignisse*, *Foto & Dokumente*) scrollen jetzt flüssig per Mausrad – auch wenn der Mauszeiger direkt über Eingabefeldern, Rahmen oder Buttons liegt, ohne mehrzeilige Textfelder oder den Karten-Zoom zu stören.
+- **Geburtstagsliste & druckbarer Geburtstagskalender (`🎂 Kalender`)**: Neuer Schnellzugriff direkt in der Werkzeugleiste mit 2-Tab-Ansicht (*Nächste Geburtstage & Jubiläen* sowie *Jahres-Geburtstagsliste Januar – Dezember* inkl. Option für Verstorbene/Gedenktage), **druckbarem HTML-Geburtstagskalender** im gewählten Design sowie **`.ics`-Kalenderexport** für Outlook, Apple und Google Kalender.
+- **Chronologische Kindersortierung & klare Abstammungslinien**: Kinder werden sowohl im Baum als auch in den Partnerschaftskarten des Editors automatisch von ältestem nach jüngstem Kind sortiert dargestellt.
 
 ## Neu in Version 1.3.0
 

@@ -6,10 +6,28 @@ Rein auf der Python-Standardbibliothek aufbauend (GUI-frei, voll testbar).
 from __future__ import annotations
 
 from collections import deque
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
+import html
+from pathlib import Path
 import re
 
 from .model import Family, FamilyTree, Person, date_sort_key
+from .themes import get_theme
+
+GERMAN_MONTHS: list[str] = [
+    "Januar",
+    "Februar",
+    "März",
+    "April",
+    "Mai",
+    "Juni",
+    "Juli",
+    "August",
+    "September",
+    "Oktober",
+    "November",
+    "Dezember",
+]
 
 ANNIVERSARY_NAMES: dict[int, str] = {
     1: "Papierhochzeit",
@@ -713,3 +731,596 @@ def upcoming_calendar(
     if limit is not None:
         return entries[: max(0, limit)]
     return entries
+
+
+def monthly_birthday_list(
+    tree: FamilyTree,
+    include_deceased: bool = False,
+    reference_year: int | None = None,
+) -> list[dict]:
+    """Erstellt eine nach Monaten (Januar–Dezember) gruppierte Geburtstagsliste.
+
+    Liefert immer alle 12 Monate in Reihenfolge 1..12:
+    ``[{"month": 1..12, "month_name": str, "entries": [...]}]``.
+    Jeder Eintrag enthält ``person_id``, ``name``, ``day``, ``month``, ``birth_year``,
+    ``birth_date``, ``age``, ``deceased``, ``death_date`` und ist nach
+    ``(day, birth_year or 9999, name)`` sortiert.
+    """
+    ref_year = reference_year if reference_year is not None else date.today().year
+    by_month: dict[int, list[dict]] = {m: [] for m in range(1, 13)}
+
+    for p in tree.persons.values():
+        deceased = bool(p.death_date.strip())
+        if deceased and not include_deceased:
+            continue
+        year, month, day = _parse_date_parts(p.birth_date)
+        if month is None or day is None:
+            continue
+
+        age: int | None = None
+        if year is not None:
+            if deceased:
+                dy = _death_year(p)
+                if dy is not None and dy >= year:
+                    age = dy - year
+            elif ref_year >= year:
+                age = ref_year - year
+
+        by_month[month].append({
+            "person_id": p.id,
+            "name": p.full_name(),
+            "day": day,
+            "month": month,
+            "birth_year": year,
+            "birth_date": p.birth_date,
+            "age": age,
+            "deceased": deceased,
+            "death_date": p.death_date,
+        })
+
+    result: list[dict] = []
+    for m in range(1, 13):
+        entries = sorted(
+            by_month[m],
+            key=lambda e: (
+                e["day"],
+                e["birth_year"] if e["birth_year"] is not None else 9999,
+                e["name"].lower(),
+            ),
+        )
+        result.append({
+            "month": m,
+            "month_name": GERMAN_MONTHS[m - 1],
+            "entries": entries,
+        })
+    return result
+
+
+def _collect_monthly_anniversaries(
+    tree: FamilyTree,
+    include_deceased: bool = False,
+    reference_year: int | None = None,
+) -> dict[int, list[dict]]:
+    """Sammelt aktive Hochzeits-/Jahrestage gruppiert nach Monat 1..12."""
+    ref_year = reference_year if reference_year is not None else date.today().year
+    by_month: dict[int, list[dict]] = {m: [] for m in range(1, 13)}
+
+    for fam in tree.families.values():
+        if not fam.marriage_date or fam.divorce_date:
+            continue
+        rel = getattr(fam, "relation_type", "married")
+        if rel not in ("married", "partnership"):
+            continue
+        partners = [tree.persons[pid] for pid in fam.partner_ids if pid in tree.persons]
+        if not partners:
+            continue
+        if not include_deceased and any(p.death_date.strip() for p in partners):
+            continue
+        year, month, day = _parse_date_parts(fam.marriage_date)
+        if month is None or day is None:
+            continue
+
+        years = (ref_year - year) if (year is not None and ref_year >= year) else None
+        names = " & ".join(p.full_name() for p in partners)
+        anniv_name = ANNIVERSARY_NAMES.get(years) if (years is not None and rel == "married") else None
+        by_month[month].append({
+            "family_id": fam.id,
+            "names": names,
+            "day": day,
+            "month": month,
+            "marriage_year": year,
+            "marriage_date": fam.marriage_date,
+            "marriage_place": fam.marriage_place,
+            "years": years,
+            "anniversary_name": anniv_name,
+            "relation_type": rel,
+        })
+
+    for m in range(1, 13):
+        by_month[m].sort(
+            key=lambda e: (
+                e["day"],
+                e["marriage_year"] if e["marriage_year"] is not None else 9999,
+                e["names"].lower(),
+            )
+        )
+    return by_month
+
+
+def _ics_escape(text: str) -> str:
+    return (
+        (text or "")
+        .replace("\\", "\\\\")
+        .replace("\r\n", "\\n")
+        .replace("\n", "\\n")
+        .replace("\r", "\\n")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+    )
+
+
+def _ics_fold_line(line: str) -> str:
+    """Faltet eine iCalendar-Zeile gemäß RFC 5545 auf maximal 75 Oktette."""
+    raw = line.encode("utf-8")
+    if len(raw) <= 75:
+        return line
+    chunks: list[str] = []
+    cur = ""
+    limit = 75
+    for ch in line:
+        cand = cur + ch
+        if len(cand.encode("utf-8")) > limit:
+            chunks.append(cur)
+            cur = " " + ch
+            limit = 75
+        else:
+            cur = cand
+    if cur:
+        chunks.append(cur)
+    return "\r\n".join(chunks)
+
+
+def export_birthdays_ics(
+    tree: FamilyTree,
+    path: str | Path,
+    include_deceased: bool = False,
+    include_anniversaries: bool = True,
+) -> Path:
+    """Exportiert Geburtstage (und optional Hochzeitstage) als RFC-5545-iCalendar (.ics)."""
+    out_path = Path(path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    today = date.today()
+    dtstamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+    lines: list[str] = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//Gideon's Stammbaum//Geburtstagskalender//DE",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        "X-WR-CALNAME:Geburtstagskalender",
+    ]
+
+    months = monthly_birthday_list(tree, include_deceased=include_deceased, reference_year=today.year)
+    for m_block in months:
+        for entry in m_block["entries"]:
+            start_year = entry["birth_year"] if entry["birth_year"] is not None and entry["birth_year"] >= 1 else today.year
+            start_dt = _safe_date(start_year, entry["month"], entry["day"])
+            if start_dt is None:
+                continue
+            end_dt = start_dt + timedelta(days=1)
+
+            summary = f"Geburtstag: {entry['name']}"
+            desc_parts = [f"* {entry['birth_date']}"]
+            if entry["deceased"]:
+                desc_parts.append(f"† {entry['death_date']}")
+            description = " · ".join(desc_parts)
+
+            lines.extend([
+                "BEGIN:VEVENT",
+                f"UID:birthday-{entry['person_id']}@gideons-stammbaum",
+                f"DTSTAMP:{dtstamp}",
+                f"DTSTART;VALUE=DATE:{start_dt.strftime('%Y%m%d')}",
+                f"DTEND;VALUE=DATE:{end_dt.strftime('%Y%m%d')}",
+                "RRULE:FREQ=YEARLY",
+                f"SUMMARY:{_ics_escape(summary)}",
+                f"DESCRIPTION:{_ics_escape(description)}",
+                "CATEGORIES:Geburtstag",
+                "TRANSP:TRANSPARENT",
+                "END:VEVENT",
+            ])
+
+    if include_anniversaries:
+        anniv_by_month = _collect_monthly_anniversaries(
+            tree, include_deceased=include_deceased, reference_year=today.year
+        )
+        for m in range(1, 13):
+            for anniv in anniv_by_month[m]:
+                start_year = (
+                    anniv["marriage_year"]
+                    if anniv["marriage_year"] is not None and anniv["marriage_year"] >= 1
+                    else today.year
+                )
+                start_dt = _safe_date(start_year, anniv["month"], anniv["day"])
+                if start_dt is None:
+                    continue
+                end_dt = start_dt + timedelta(days=1)
+                prefix = "Jahrestag" if anniv["relation_type"] == "partnership" else "Hochzeitstag"
+                summary = f"{prefix}: {anniv['names']}"
+                desc = f"oo {anniv['marriage_date']}"
+                if anniv["marriage_place"]:
+                    desc += f" in {anniv['marriage_place']}"
+
+                lines.extend([
+                    "BEGIN:VEVENT",
+                    f"UID:anniversary-{anniv['family_id']}@gideons-stammbaum",
+                    f"DTSTAMP:{dtstamp}",
+                    f"DTSTART;VALUE=DATE:{start_dt.strftime('%Y%m%d')}",
+                    f"DTEND;VALUE=DATE:{end_dt.strftime('%Y%m%d')}",
+                    "RRULE:FREQ=YEARLY",
+                    f"SUMMARY:{_ics_escape(summary)}",
+                    f"DESCRIPTION:{_ics_escape(desc)}",
+                    f"CATEGORIES:{prefix}",
+                    "TRANSP:TRANSPARENT",
+                    "END:VEVENT",
+                ])
+
+    lines.append("END:VCALENDAR")
+    folded = "\r\n".join(_ics_fold_line(line) for line in lines) + "\r\n"
+    out_path.write_bytes(folded.encode("utf-8"))
+    return out_path
+
+
+def export_birthday_calendar_html(
+    tree: FamilyTree,
+    path: str | Path,
+    theme_name: str = "Klassisch",
+    include_deceased: bool = False,
+    include_anniversaries: bool = True,
+    title: str = "Geburtstagskalender",
+) -> Path:
+    """Erzeugt einen druckfertigen HTML-Jahres-Wandkalender (3×4-Raster Jan–Dez) im gewählten Theme."""
+    out_path = Path(path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    theme = get_theme(theme_name)
+    today = date.today()
+    ref_year = today.year
+    months = monthly_birthday_list(tree, include_deceased=include_deceased, reference_year=ref_year)
+    anniv_by_month = (
+        _collect_monthly_anniversaries(tree, include_deceased=include_deceased, reference_year=ref_year)
+        if include_anniversaries
+        else {m: [] for m in range(1, 13)}
+    )
+
+    total_birthdays = sum(len(m["entries"]) for m in months)
+    total_anniversaries = sum(len(anniv_by_month[m]) for m in range(1, 13))
+
+    month_cards_html: list[str] = []
+    for m_block in months:
+        m = m_block["month"]
+        m_name = m_block["month_name"]
+
+        combined: list[tuple[int, int, str, str]] = []
+        for entry in m_block["entries"]:
+            day_str = f"{entry['day']:02d}."
+            year_bit = f"* {entry['birth_year']}" if entry["birth_year"] is not None else f"* {entry['birth_date']}"
+            if entry["deceased"]:
+                meta = f"{year_bit} · † {entry['death_date']}"
+                row_cls = "cal-item is-deceased"
+            else:
+                age_bit = f" ({entry['age']} J.)" if entry["age"] is not None else ""
+                meta = f"{year_bit}{age_bit}"
+                row_cls = "cal-item is-birthday"
+            item_html = (
+                f'<li class="{row_cls}">'
+                f'<span class="cal-day">{day_str}</span>'
+                f'<span class="cal-main">'
+                f'<span class="cal-name">{html.escape(entry["name"])}</span>'
+                f'<span class="cal-meta">{html.escape(meta)}</span>'
+                f'</span>'
+                f'</li>'
+            )
+            combined.append((entry["day"], 0, entry["name"].lower(), item_html))
+
+        for anniv in anniv_by_month[m]:
+            day_str = f"{anniv['day']:02d}."
+            meta_parts: list[str] = []
+            if anniv["marriage_year"] is not None:
+                meta_parts.append(f"seit {anniv['marriage_year']}")
+            if anniv["years"] is not None:
+                yr_txt = f"{anniv['years']}. " + (
+                    anniv["anniversary_name"] if anniv["anniversary_name"] else "Hochzeitstag"
+                )
+                meta_parts.append(yr_txt)
+            meta = " · ".join(meta_parts) if meta_parts else anniv["marriage_date"]
+            item_html = (
+                f'<li class="cal-item is-anniversary">'
+                f'<span class="cal-day">{day_str}</span>'
+                f'<span class="cal-main">'
+                f'<span class="cal-name"><span class="anniv-sym">oo</span> {html.escape(anniv["names"])}</span>'
+                f'<span class="cal-meta">{html.escape(meta)}</span>'
+                f'</span>'
+                f'</li>'
+            )
+            combined.append((anniv["day"], 1, anniv["names"].lower(), item_html))
+
+        combined.sort(key=lambda t: (t[0], t[1], t[2]))
+        count = len(combined)
+        if combined:
+            list_html = '<ul class="cal-list">' + "".join(t[3] for t in combined) + "</ul>"
+        else:
+            list_html = '<div class="cal-empty">Keine Einträge</div>'
+
+        month_cards_html.append(
+            f'<section class="month-card">'
+            f'<header class="month-head">'
+            f'<h2>{html.escape(m_name)}</h2>'
+            f'<span class="month-count">{count}</span>'
+            f'</header>'
+            f'{list_html}'
+            f'</section>'
+        )
+
+    subtitle_parts = [f"Jahr {ref_year}", f"{total_birthdays} Geburtstage"]
+    if include_anniversaries:
+        subtitle_parts.append(f"{total_anniversaries} Hochzeitstage (oo)")
+    subtitle = " · ".join(subtitle_parts)
+
+    doc_html = f"""<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{html.escape(title)}</title>
+  <style>
+    :root {{
+      --bg: {theme["bg"]};
+      --box-fill: {theme["box_fill"]};
+      --box-outline: {theme["box_outline"]};
+      --box-shadow: {theme["box_shadow"]};
+      --text: {theme["text"]};
+      --subtext: {theme["subtext"]};
+      --line: {theme["line"]};
+      --accent: {theme["accent"]};
+      --header-bg: {theme.get("header_bg", theme["box_fill"])};
+      --couple-color: {theme.get("couple_married", theme["accent"])};
+    }}
+
+    * {{
+      box-sizing: border-box;
+    }}
+
+    body {{
+      margin: 0;
+      padding: 24px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: Georgia, "Palatino Linotype", "Book Antiqua", "Times New Roman", serif;
+      line-height: 1.4;
+    }}
+
+    .wall-calendar {{
+      max-width: 1280px;
+      margin: 0 auto;
+    }}
+
+    .cal-header {{
+      background: var(--box-fill);
+      border: 2px solid var(--box-outline);
+      border-radius: 12px;
+      padding: 22px 28px;
+      margin-bottom: 22px;
+      text-align: center;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.06);
+    }}
+
+    .cal-kicker {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 0.74rem;
+      text-transform: uppercase;
+      letter-spacing: 0.2em;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }}
+
+    .cal-header h1 {{
+      margin: 0 0 6px;
+      font-size: 2rem;
+      color: var(--text);
+    }}
+
+    .cal-sub {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 0.9rem;
+      color: var(--subtext);
+    }}
+
+    .months-grid {{
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }}
+
+    .month-card {{
+      background: var(--box-fill);
+      border: 1px solid var(--box-outline);
+      border-top: 4px solid var(--accent);
+      border-radius: 10px;
+      padding: 14px 16px;
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.04);
+      break-inside: avoid;
+      page-break-inside: avoid;
+      display: flex;
+      flex-direction: column;
+    }}
+
+    .month-head {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 8px;
+      margin-bottom: 8px;
+      border-bottom: 1px solid var(--box-shadow);
+    }}
+
+    .month-head h2 {{
+      margin: 0;
+      font-size: 1.15rem;
+      color: var(--text);
+    }}
+
+    .month-count {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--bg);
+      border: 1px solid var(--box-shadow);
+      color: var(--subtext);
+    }}
+
+    .cal-list {{
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }}
+
+    .cal-item {{
+      display: grid;
+      grid-template-columns: 32px 1fr;
+      gap: 8px;
+      align-items: baseline;
+      padding: 5px 0;
+      border-bottom: 1px dotted var(--box-shadow);
+      font-size: 0.9rem;
+    }}
+
+    .cal-item:last-child {{
+      border-bottom: none;
+    }}
+
+    .cal-day {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-weight: 700;
+      font-size: 0.84rem;
+      color: var(--accent);
+      text-align: right;
+    }}
+
+    .cal-main {{
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }}
+
+    .cal-name {{
+      font-weight: 600;
+      color: var(--text);
+    }}
+
+    .cal-meta {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 0.78rem;
+      color: var(--subtext);
+    }}
+
+    .is-anniversary .cal-day,
+    .anniv-sym {{
+      color: var(--couple-color);
+      font-weight: 700;
+    }}
+
+    .is-deceased .cal-name {{
+      opacity: 0.78;
+    }}
+
+    .cal-empty {{
+      font-style: italic;
+      font-size: 0.85rem;
+      color: var(--subtext);
+      padding: 10px 0;
+      text-align: center;
+      opacity: 0.75;
+    }}
+
+    .cal-footer {{
+      margin-top: 20px;
+      text-align: center;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 0.8rem;
+      color: var(--subtext);
+    }}
+
+    @media (max-width: 900px) {{
+      .months-grid {{
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }}
+    }}
+
+    @media (max-width: 600px) {{
+      .months-grid {{
+        grid-template-columns: 1fr;
+      }}
+    }}
+
+    @media print {{
+      @page {{
+        size: A4 landscape;
+        margin: 10mm;
+      }}
+      body {{
+        padding: 0;
+        background: #ffffff;
+        font-size: 9.5pt;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }}
+      .wall-calendar {{
+        max-width: none;
+      }}
+      .cal-header {{
+        padding: 10px 16px;
+        margin-bottom: 10px;
+        box-shadow: none;
+      }}
+      .cal-header h1 {{
+        font-size: 1.45rem;
+      }}
+      .months-grid {{
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+      }}
+      .month-card {{
+        padding: 8px 10px;
+        box-shadow: none;
+      }}
+      .cal-item {{
+        padding: 3px 0;
+        font-size: 8.5pt;
+      }}
+    }}
+  </style>
+</head>
+<body>
+  <main class="wall-calendar">
+    <header class="cal-header">
+      <div class="cal-kicker">Gideon&rsquo;s Stammbaum &middot; Jahres-Wandkalender</div>
+      <h1>{html.escape(title)}</h1>
+      <div class="cal-sub">{html.escape(subtitle)}</div>
+    </header>
+    <div class="months-grid">
+      {"".join(month_cards_html)}
+    </div>
+    <footer class="cal-footer">
+      Erstellt mit Gideon&rsquo;s Stammbaum am {today.strftime("%d.%m.%Y")} &middot; Theme: {html.escape(theme_name)}
+    </footer>
+  </main>
+</body>
+</html>
+"""
+    out_path.write_text(doc_html, encoding="utf-8")
+    return out_path
+

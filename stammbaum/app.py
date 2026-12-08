@@ -28,6 +28,7 @@ from .ai_assistant import (
     suggest_person_bio,
     test_connection,
 )
+from . import analysis as _analysis
 from .analysis import check_plausibility, find_relationship, upcoming_calendar
 from .bundle import export_bundle, import_bundle
 from .crypto import decrypt_bytes, encrypt_bytes, is_encrypted_file
@@ -182,6 +183,7 @@ class StammbaumApp(tk.Tk):
         self._docs_listbox: tk.Listbox | None = None
         self._given_entry: ttk.Entry | None = None
         self._tab_canvases: list[tk.Canvas] = []
+        self._active_scroll_canvas: tk.Canvas | None = None
         self._active_tab = 0
 
         self._build_menu()
@@ -773,6 +775,7 @@ class StammbaumApp(tk.Tk):
             if not isinstance(w, tk.Menu):
                 w.destroy()
         self._tab_canvases = []
+        self._deactivate_tab_wheel()
 
         # Zweizeilige, moderne Werkzeugleiste (passt auch bei 960 px Breite)
         tb_wrap = ttk.Frame(self, style="Toolbar.TFrame")
@@ -800,6 +803,7 @@ class StammbaumApp(tk.Tk):
         btn(tb1, "delete", self.delete_selected)
         ttk.Separator(tb1, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6, pady=2)
         btn(tb1, "search", self.open_search)
+        btn(tb1, "calendar_btn", self.open_calendar)
         btn(tb1, "print_export", self.export_dialog, style="Accent.TButton")
 
         ai_mb = ttk.Menubutton(tb1, text=i18n.tr("ai_btn"))
@@ -919,6 +923,7 @@ class StammbaumApp(tk.Tk):
         for w in self.editor.winfo_children():
             w.destroy()
         self._tab_canvases = []
+        self._deactivate_tab_wheel()
         self._vars = {}
         self._given_changed_var = None
         self._surname_diff_var = None
@@ -1237,8 +1242,13 @@ class StammbaumApp(tk.Tk):
                 )
 
                 if fam.child_ids:
+                    ordered_cids = (
+                        self.tree.sorted_child_ids(fam)
+                        if hasattr(self.tree, "sorted_child_ids")
+                        else fam.child_ids
+                    )
                     c_labels = []
-                    for cid in fam.child_ids:
+                    for cid in ordered_cids:
                         cp = self.tree.persons.get(cid)
                         if cp:
                             crel = fam.child_relation(cid)
@@ -1322,12 +1332,121 @@ class StammbaumApp(tk.Tk):
         if 0 <= self._active_tab < 3:
             nb.select(self._active_tab)
 
+        self._refresh_tab_scrollregions()
+        self.after_idle(self._refresh_tab_scrollregions)
+
+    def _refresh_tab_scrollregions(self) -> None:
+        for tc in list(self._tab_canvases):
+            if tc.winfo_exists():
+                try:
+                    tc.update_idletasks()
+                    bbox = tc.bbox("all")
+                    if bbox:
+                        tc.configure(scrollregion=bbox)
+                except tk.TclError:
+                    pass
+
+    def _activate_tab_wheel(self, canvas: tk.Canvas) -> None:
+        self._active_scroll_canvas = canvas
+        self.bind_all("<MouseWheel>", self._on_tab_wheel)
+        self.bind_all("<Button-4>", self._on_tab_wheel)
+        self.bind_all("<Button-5>", self._on_tab_wheel)
+
+    def _deactivate_tab_wheel(self, canvas: tk.Canvas | None = None) -> None:
+        if canvas is not None and self._active_scroll_canvas is not canvas:
+            return
+        self._active_scroll_canvas = None
+        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            try:
+                self.unbind_all(seq)
+            except tk.TclError:
+                pass
+
+    def _widget_in_container(self, widget, container) -> bool:
+        w = widget
+        while w is not None:
+            if w is container:
+                return True
+            w = getattr(w, "master", None)
+        return False
+
+    def _on_tab_wheel(self, event) -> str | None:
+        widget = getattr(event, "widget", None)
+        if widget is self.canvas:
+            return None
+
+        # Find owning tab canvas (prefer active hovered canvas, verify widget belongs to it)
+        c = self._active_scroll_canvas
+        if c is not None and c.winfo_exists():
+            if widget is not None and not isinstance(widget, str):
+                if not self._widget_in_container(widget, c.master):
+                    c = None
+        else:
+            c = None
+
+        if c is None and widget is not None and not isinstance(widget, str):
+            for tc in list(self._tab_canvases):
+                if tc.winfo_exists() and self._widget_in_container(widget, tc.master):
+                    c = tc
+                    break
+
+        if c is None or not c.winfo_exists():
+            return None
+
+        # Do not hijack scrolling when hovering over a scrollable Text or Listbox with overflow
+        if isinstance(widget, (tk.Text, tk.Listbox)):
+            try:
+                w_first, w_last = widget.yview()
+                if (w_last - w_first) < 0.999:
+                    return None
+            except tk.TclError:
+                pass
+
+        # Only scroll when inner content is taller than the visible viewport
+        bbox = c.bbox("all")
+        if not bbox:
+            return None
+        c.configure(scrollregion=bbox)
+        content_h = bbox[3] - bbox[1]
+        view_h = c.winfo_height()
+        if view_h <= 1 or content_h <= view_h:
+            return None
+
+        first, last = c.yview()
+        if first <= 0.0 and last >= 1.0:
+            return None
+
+        num = getattr(event, "num", None)
+        if num == 4:
+            units = -3
+        elif num == 5:
+            units = 3
+        else:
+            delta = getattr(event, "delta", 0)
+            if not delta:
+                return None
+            if sys.platform == "darwin":
+                units = -int(delta) if abs(delta) >= 1 else (-1 if delta > 0 else 1)
+            else:
+                steps = int(-delta / 120)
+                if steps == 0:
+                    steps = -1 if delta > 0 else 1
+                units = steps * 3
+
+        if units < 0 and first <= 0.0:
+            return "break"
+        if units > 0 and last >= 1.0:
+            return "break"
+
+        c.yview_scroll(units, "units")
+        return "break"
+
     def _make_scrollable_tab(self, nb: ttk.Notebook, title: str) -> ttk.Frame:
         theme = get_theme(self.theme_name.get())
         pal = self._ui_palette(theme)
         outer = ttk.Frame(nb, style="Sidebar.TFrame")
         nb.add(outer, text=title)
-        c = tk.Canvas(outer, highlightthickness=0, bg=str(pal["ui_surface"]))
+        c = tk.Canvas(outer, highlightthickness=0, bg=str(pal["ui_surface"]), yscrollincrement=16)
         self._tab_canvases.append(c)
         sb = ttk.Scrollbar(outer, orient=tk.VERTICAL, command=c.yview)
         inner = ttk.Frame(c, style="Sidebar.TFrame")
@@ -1336,8 +1455,18 @@ class StammbaumApp(tk.Tk):
         c.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         sb.pack(side=tk.RIGHT, fill=tk.Y)
 
-        inner.bind("<Configure>", lambda _e: c.configure(scrollregion=c.bbox("all")))
-        c.bind("<Configure>", lambda e: c.itemconfigure(win_id, width=e.width))
+        def _update_sr(_e=None) -> None:
+            if c.winfo_exists():
+                bbox = c.bbox("all")
+                if bbox:
+                    c.configure(scrollregion=bbox)
+
+        inner.bind("<Configure>", _update_sr)
+        c.bind("<Configure>", lambda e: (c.itemconfigure(win_id, width=e.width), _update_sr()))
+        outer.bind("<Enter>", lambda _e, tc=c: self._activate_tab_wheel(tc))
+        outer.bind("<Leave>", lambda _e, tc=c: self._deactivate_tab_wheel(tc))
+        c.bind("<Enter>", lambda _e, tc=c: self._activate_tab_wheel(tc))
+        c.after_idle(_update_sr)
         return inner
 
     # ---------------------------------------------------------- Shortcuts & Canvas
@@ -2519,50 +2648,237 @@ class StammbaumApp(tk.Tk):
 
         lst.bind("<Double-Button-1>", jump_issue)
 
-    def open_calendar(self) -> None:
+    def open_calendar(self) -> tk.Toplevel:
         self.apply_editor_safely()
-        entries = upcoming_calendar(self.tree, limit=40)
+        theme = get_theme(self.theme_name.get())
+        pal = self._ui_palette(theme)
+        mono_font = ("Consolas" if sys.platform == "win32" else "TkFixedFont", 9)
 
         dlg = tk.Toplevel(self)
-        dlg.title(i18n.tr("calendar"))
-        dlg.geometry("620x460")
+        self._style_dialog(dlg)
+        dlg.title(i18n.tr("calendar_dialog_title"))
+        dlg.geometry("640x560")
+        dlg.minsize(560, 460)
         dlg.transient(self)
 
-        header = ttk.Frame(dlg, padding=(12, 10, 12, 6))
-        header.pack(fill=tk.X)
-        ttk.Label(
-            header,
-            text=f"Anstehende Geburtstage & Hochzeitstage ({len(entries)} Einträge · Doppelklick springt zur Person)",
-            font=("TkDefaultFont", 9, "bold"),
-        ).pack(anchor=tk.W)
+        include_deceased_var = tk.BooleanVar(value=False)
 
-        frame = ttk.Frame(dlg, padding=(12, 0, 12, 12))
-        frame.pack(fill=tk.BOTH, expand=True)
-        lst = tk.Listbox(frame, font=("Consolas" if sys.platform == "win32" else "TkFixedFont", 9))
-        sb = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=lst.yview)
-        lst.configure(yscrollcommand=sb.set)
-        lst.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        # Bottom Action Bar (always visible)
+        bottom_wrap = ttk.Frame(dlg, padding=(12, 6, 12, 10))
+        bottom_wrap.pack(side=tk.BOTTOM, fill=tk.X)
+        ttk.Separator(bottom_wrap, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=(0, 8))
+        action_bar = ttk.Frame(bottom_wrap)
+        action_bar.pack(fill=tk.X)
+
+        def export_html_calendar() -> None:
+            path = filedialog.asksaveasfilename(
+                parent=dlg,
+                title=i18n.tr("cal_export_html"),
+                defaultextension=".html",
+                initialfile="geburtstagskalender.html",
+                filetypes=[("HTML", "*.html"), ("Alle Dateien", "*.*")],
+            )
+            if not path:
+                return
+            try:
+                out_path = _analysis.export_birthday_calendar_html(
+                    self.tree,
+                    path,
+                    theme_name=self.theme_name.get(),
+                    include_deceased=include_deceased_var.get(),
+                    include_anniversaries=True,
+                    title=i18n.tr("cal_html_title"),
+                )
+                if messagebox.askyesno(
+                    i18n.tr("cal_export_success"),
+                    i18n.tr("cal_html_saved_open").format(path=out_path),
+                    parent=dlg,
+                ):
+                    try:
+                        _open_with_os(str(out_path))
+                    except Exception:
+                        pass
+            except Exception as exc:
+                messagebox.showerror(i18n.tr("cal_export_failed"), str(exc), parent=dlg)
+
+        def export_ics_calendar() -> None:
+            path = filedialog.asksaveasfilename(
+                parent=dlg,
+                title=i18n.tr("cal_export_ics"),
+                defaultextension=".ics",
+                initialfile="geburtstage.ics",
+                filetypes=[("iCalendar (*.ics)", "*.ics"), ("Alle Dateien", "*.*")],
+            )
+            if not path:
+                return
+            try:
+                out_path = _analysis.export_birthdays_ics(
+                    self.tree,
+                    path,
+                    include_deceased=include_deceased_var.get(),
+                    include_anniversaries=True,
+                )
+                messagebox.showinfo(
+                    i18n.tr("cal_export_success"),
+                    i18n.tr("cal_ics_saved").format(path=out_path),
+                    parent=dlg,
+                )
+            except Exception as exc:
+                messagebox.showerror(i18n.tr("cal_export_failed"), str(exc), parent=dlg)
+
+        ttk.Button(
+            action_bar,
+            text=i18n.tr("cal_export_html"),
+            command=export_html_calendar,
+            style="Accent.TButton",
+        ).pack(side=tk.LEFT)
+        ttk.Button(
+            action_bar,
+            text=i18n.tr("cal_export_ics"),
+            command=export_ics_calendar,
+        ).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(
+            action_bar,
+            text=i18n.tr("close"),
+            command=dlg.destroy,
+        ).pack(side=tk.RIGHT)
+
+        # Notebook with 2 tabs
+        nb = ttk.Notebook(dlg)
+        nb.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=12, pady=(10, 4))
+
+        # --- Tab 1: Nächste Geburtstage & Jubiläen ---
+        tab_upcoming = ttk.Frame(nb, padding=(10, 10, 10, 10))
+        nb.add(tab_upcoming, text=i18n.tr("cal_tab_upcoming"))
+
+        entries = upcoming_calendar(self.tree, limit=60)
+        ttk.Label(
+            tab_upcoming,
+            text=i18n.tr("cal_upcoming_header").format(n=len(entries)),
+            style="Section.TLabel",
+        ).pack(anchor=tk.W, pady=(0, 6))
+
+        up_frame = ttk.Frame(tab_upcoming)
+        up_frame.pack(fill=tk.BOTH, expand=True)
+        lst_up = tk.Listbox(up_frame, font=mono_font)
+        self._style_tk_listbox(lst_up, theme)
+        sb_up = ttk.Scrollbar(up_frame, orient=tk.VERTICAL, command=lst_up.yview)
+        lst_up.configure(yscrollcommand=sb_up.set)
+        lst_up.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb_up.pack(side=tk.RIGHT, fill=tk.Y)
 
         if not entries:
-            lst.insert(tk.END, "Keine Geburtstage oder Jubiläen mit bekanntem Tag/Monat gefunden.")
+            lst_up.insert(tk.END, i18n.tr("cal_no_upcoming"))
         else:
             for item in entries:
                 days = item["days_until"]
-                when = "HEUTE!" if days == 0 else (f"in {days} Tag" if days == 1 else f"in {days} Tagen")
+                if days == 0:
+                    when = i18n.tr("cal_today")
+                elif days == 1:
+                    when = i18n.tr("cal_in_one_day")
+                else:
+                    when = i18n.tr("cal_in_days").format(n=days)
                 icon = "🎂" if item["kind"] == "birthday" else "💍"
                 sub = f" – {item['subtitle']}" if item.get("subtitle") else ""
-                lst.insert(tk.END, f"{item['next_date']} ({when:>12})  {icon} {item['title']}{sub}")
+                lst_up.insert(tk.END, f"{item['next_date']} ({when:>12})  {icon} {item['title']}{sub}")
 
-        def jump_cal(_event=None) -> None:
-            sel = lst.curselection()
+        def jump_upcoming(_event=None) -> None:
+            sel = lst_up.curselection()
             if not sel or sel[0] >= len(entries):
                 return
             pids = entries[sel[0]].get("person_ids") or []
             if pids and pids[0] in self.tree.persons:
                 self.select_person(pids[0], center=True)
 
-        lst.bind("<Double-Button-1>", jump_cal)
+        lst_up.bind("<Double-Button-1>", jump_upcoming)
+
+        # --- Tab 2: Jahres-Geburtstagsliste (Januar – Dezember) ---
+        tab_yearly = ttk.Frame(nb, padding=(10, 10, 10, 10))
+        nb.add(tab_yearly, text=i18n.tr("cal_tab_yearly"))
+
+        yr_top = ttk.Frame(tab_yearly)
+        yr_top.pack(fill=tk.X, pady=(0, 6))
+        yr_count_lbl = ttk.Label(yr_top, text="", style="Muted.TLabel")
+
+        yr_frame = ttk.Frame(tab_yearly)
+        yr_frame.pack(fill=tk.BOTH, expand=True)
+        lst_yr = tk.Listbox(yr_frame, font=mono_font)
+        self._style_tk_listbox(lst_yr, theme)
+        sb_yr = ttk.Scrollbar(yr_frame, orient=tk.VERTICAL, command=lst_yr.yview)
+        lst_yr.configure(yscrollcommand=sb_yr.set)
+        lst_yr.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb_yr.pack(side=tk.RIGHT, fill=tk.Y)
+
+        yearly_row_pids: list[str | None] = []
+
+        def refresh_yearly() -> None:
+            lst_yr.delete(0, tk.END)
+            yearly_row_pids.clear()
+            months = (
+                _analysis.monthly_birthday_list(
+                    self.tree, include_deceased=include_deceased_var.get()
+                )
+                if hasattr(_analysis, "monthly_birthday_list")
+                else []
+            )
+            total = sum(len(m.get("entries") or []) for m in months)
+            yr_count_lbl.configure(text=i18n.tr("cal_yearly_count").format(n=total))
+            if total == 0:
+                lst_yr.insert(tk.END, i18n.tr("cal_no_birthdays"))
+                yearly_row_pids.append(None)
+                return
+
+            first_month = True
+            for m in months:
+                m_entries = m.get("entries") or []
+                if not m_entries:
+                    continue
+                if not first_month:
+                    lst_yr.insert(tk.END, "")
+                    yearly_row_pids.append(None)
+                first_month = False
+                header_line = f"━━ {m['month_name']} ({len(m_entries)}) ━━"
+                lst_yr.insert(tk.END, header_line)
+                lst_yr.itemconfig(tk.END, fg=str(pal["ui_accent"]))
+                yearly_row_pids.append(None)
+
+                for e in m_entries:
+                    day_str = f"{int(e['day']):02d}.{int(e['month']):02d}."
+                    deceased = bool(e.get("deceased"))
+                    icon = "🕯" if deceased else "🎂"
+                    details: list[str] = []
+                    if e.get("birth_date"):
+                        details.append(f"* {e['birth_date']}")
+                    if deceased and e.get("death_date"):
+                        details.append(f"† {e['death_date']}")
+                    elif not deceased and e.get("age") is not None:
+                        details.append(i18n.tr("cal_age_short").format(age=e["age"]))
+                    detail_str = f"  ({' · '.join(details)})" if details else ""
+                    lst_yr.insert(tk.END, f"  {day_str}  {icon} {e['name']}{detail_str}")
+                    if deceased:
+                        lst_yr.itemconfig(tk.END, fg=str(pal["ui_muted"]))
+                    yearly_row_pids.append(e.get("person_id"))
+
+        ttk.Checkbutton(
+            yr_top,
+            text=i18n.tr("cal_include_deceased"),
+            variable=include_deceased_var,
+            command=refresh_yearly,
+        ).pack(side=tk.LEFT)
+        yr_count_lbl.pack(side=tk.RIGHT)
+
+        def jump_yearly(_event=None) -> None:
+            sel = lst_yr.curselection()
+            if not sel or sel[0] >= len(yearly_row_pids):
+                return
+            pid = yearly_row_pids[sel[0]]
+            if pid and pid in self.tree.persons:
+                self.select_person(pid, center=True)
+
+        lst_yr.bind("<Double-Button-1>", jump_yearly)
+        refresh_yearly()
+
+        return dlg
 
     # ---------------------------------------------------------- KI-Assistent
     def open_ai_settings(self) -> None:

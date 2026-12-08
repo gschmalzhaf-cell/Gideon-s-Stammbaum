@@ -642,6 +642,164 @@ class FamilyTree:
             return [ordered[0]]
         return roots
 
+    def sorted_child_ids(self, fam: Family) -> list[str]:
+        """Liefert fam.child_ids (nur existierende Personen) von ältestem zu jüngstem Kind.
+
+        Personen mit auswertbarem Geburtsdatum kommen aufsteigend zuerst, Personen ohne
+        Geburtsdatum folgen in ihrer ursprünglichen Reihenfolge. Zwillings-/Mehrlingsgruppen
+        bleiben zusammen und werden anhand des frühesten Geburtsdatums der Gruppe eingeordnet.
+        """
+        existing: list[str] = []
+        seen: set[str] = set()
+        for cid in fam.child_ids:
+            if cid in self.persons and cid not in seen:
+                seen.add(cid)
+                existing.append(cid)
+        if not existing:
+            return []
+
+        orig_idx = {cid: idx for idx, cid in enumerate(existing)}
+
+        def _child_key(cid: str) -> tuple[int, str, int]:
+            dk = date_sort_key(self.persons[cid].birth_date)
+            return (0 if dk else 1, dk, orig_idx[cid])
+
+        units: list[list[str]] = []
+        grouped: set[str] = set()
+        for grp in getattr(fam, "twin_groups", []) or []:
+            members = [cid for cid in grp if cid in orig_idx and cid not in grouped]
+            if len(members) >= 2:
+                members.sort(key=_child_key)
+                units.append(members)
+                grouped.update(members)
+
+        for cid in existing:
+            if cid not in grouped:
+                units.append([cid])
+
+        units.sort(key=lambda unit: min(_child_key(cid) for cid in unit))
+        result: list[str] = []
+        for unit in units:
+            result.extend(unit)
+        return result
+
+    def _primary_partner_family(self, pid: str) -> Family | None:
+        """Ermittelt die primäre Partnerfamilie einer Person (bevorzugt mit Kindern & aktiv)."""
+        fams = self.partner_families(pid)
+        if not fams:
+            return None
+
+        def _fam_rank(fam: Family) -> tuple[int, int, int, str]:
+            valid_children = sum(1 for cid in fam.child_ids if cid in self.persons)
+            has_kids = 0 if valid_children > 0 else 1
+            rel = getattr(fam, "relation_type", "married")
+            is_active = 0 if (not fam.divorce_date and rel not in ("divorced", "separated")) else 1
+            mk = date_sort_key(fam.marriage_date) or "9999-99-99"
+            return (has_kids, is_active, -valid_children, mk)
+
+        return min(fams, key=_fam_rank)
+
+    def _order_couple(
+        self, primary: Person, partner: Person | None, fam: Family | None
+    ) -> tuple[Person | None, Person | None, Family | None]:
+        """Ordnet ein Paar als (Patriarch, Matriarchin, Familie): männlich/weiblich, sonst älteste zuerst."""
+        if partner is None:
+            return primary, None, fam
+        if primary.gender == "m" and partner.gender == "f":
+            return primary, partner, fam
+        if primary.gender == "f" and partner.gender == "m":
+            return partner, primary, fam
+        dk1 = date_sort_key(primary.birth_date)
+        dk2 = date_sort_key(partner.birth_date)
+        k1 = (0 if dk1 else 1, dk1, 0)
+        k2 = (0 if dk2 else 1, dk2, 1)
+        if k2 < k1:
+            return partner, primary, fam
+        return primary, partner, fam
+
+    def patriarch_matriarch(
+        self, focus_id: str | None = None, view: str = "all"
+    ) -> tuple[Person | None, Person | None, Family | None]:
+        """Ermittelt das Stamm- bzw. Ausgangspaar (Patriarch, Matriarchin, Familie).
+
+        Bei gesetzter focus_id und view != 'all' wird mit dieser Person und ihrem
+        primären Partner gestartet. Bei view == 'all' wird das älteste Wurzelpaar
+        mit Nachfahren aus top_roots() gewählt.
+        """
+        if not self.persons:
+            return None, None, None
+
+        if focus_id and view != "all" and focus_id in self.persons:
+            start_pid = focus_id
+        else:
+            roots = [rid for rid in self.top_roots() if rid in self.persons]
+            if not roots:
+                roots = list(self.persons.keys())
+
+            def _root_rank(rid: str) -> tuple[int, int, str, int]:
+                p = self.persons[rid]
+                desc_count = len(self.descendants(rid))
+                has_desc = 0 if desc_count > 1 else 1
+                dk = date_sort_key(p.birth_date)
+                return (has_desc, 0 if dk else 1, dk or "9999-99-99", -desc_count)
+
+            start_pid = min(roots, key=_root_rank)
+
+        primary = self.persons[start_pid]
+        fam = self._primary_partner_family(start_pid)
+        partner: Person | None = None
+        if fam is not None:
+            for other_id in fam.partner_ids:
+                if other_id != start_pid and other_id in self.persons:
+                    partner = self.persons[other_id]
+                    break
+        return self._order_couple(primary, partner, fam)
+
+    def main_lineage_generations(
+        self, focus_id: str | None = None, view: str = "all"
+    ) -> list[list[Person]]:
+        """Liefert die direkten Generationen ab Stammeltern (oder Fokuspaar), Kinder älteste -> jüngste."""
+        if not self.persons:
+            return []
+
+        patriarch, matriarch, founding_fam = self.patriarch_matriarch(focus_id, view)
+        gen0 = [p for p in (patriarch, matriarch) if p is not None]
+        if not gen0:
+            return []
+
+        generations: list[list[Person]] = [gen0]
+        visited: set[str] = {p.id for p in gen0}
+        processed_fams: set[str] = set()
+
+        current = gen0
+        is_first = True
+        while current:
+            next_gen: list[Person] = []
+            if is_first and founding_fam is not None and founding_fam.id not in processed_fams:
+                processed_fams.add(founding_fam.id)
+                for cid in self.sorted_child_ids(founding_fam):
+                    if cid not in visited and cid in self.persons:
+                        visited.add(cid)
+                        next_gen.append(self.persons[cid])
+            is_first = False
+
+            for parent in current:
+                for fam in self.families_with_children(parent.id):
+                    if fam.id in processed_fams:
+                        continue
+                    processed_fams.add(fam.id)
+                    for cid in self.sorted_child_ids(fam):
+                        if cid not in visited and cid in self.persons:
+                            visited.add(cid)
+                            next_gen.append(self.persons[cid])
+
+            if not next_gen:
+                break
+            generations.append(next_gen)
+            current = next_gen
+
+        return generations
+
     # --- Teilbäume ----------------------------------------------------
     def descendants(self, pid: str) -> set[str]:
         seen: set[str] = set()

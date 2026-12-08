@@ -11,7 +11,7 @@ from collections import deque
 from dataclasses import dataclass, field
 import math
 
-from .model import Family, FamilyTree
+from .model import Family, FamilyTree, date_sort_key
 
 BOX_W = 200.0
 BOX_H = 72.0
@@ -247,6 +247,103 @@ class _Unit:
     height: float = BOX_H
 
 
+def _birth_sort_key(tree: FamilyTree, pid: str) -> tuple[int, str]:
+    """Liefert (0, iso_date) für Personen mit lesbarem Geburtsdatum, sonst (1, '')."""
+    p = tree.persons.get(pid)
+    if p is None:
+        return (1, "")
+    dk = date_sort_key(p.birth_date)
+    if dk:
+        return (0, dk)
+    return (1, "")
+
+
+def _sorted_child_ids(tree: FamilyTree, fam: Family) -> list[str]:
+    """Sortiert die Kinder einer Familie streng vom ältesten zum jüngsten.
+
+    Nutzt `tree.sorted_child_ids(fam)` falls vorhanden, sonst direkt nach
+    `date_sort_key(p.birth_date)` aufsteigend (Kinder ohne Datum zuletzt in
+    ihrer ursprünglichen Reihenfolge). Zwillings-/Mehrlingsgruppen bleiben
+    zusammenhängend und werden nach dem frühesten Geburtsdatum ihrer Gruppe
+    einsortiert.
+    """
+    raw_ids = list(fam.child_ids)
+    if len(raw_ids) < 2:
+        return raw_ids
+
+    sorter = getattr(tree, "sorted_child_ids", None)
+    if callable(sorter):
+        base_ids = list(sorter(fam))
+    else:
+        base_ids = raw_ids
+
+    ordered_ids: list[str] = []
+    seen_ids: set[str] = set()
+    for cid in base_ids:
+        if cid not in seen_ids:
+            seen_ids.add(cid)
+            ordered_ids.append(cid)
+
+    if len(ordered_ids) < 2:
+        return ordered_ids
+
+    pos_map = {cid: idx for idx, cid in enumerate(ordered_ids)}
+
+    # Zwillings-/Mehrlingsgruppen zusammenfassen
+    raw_groups = getattr(fam, "twin_groups", None) or []
+    pid_to_group: dict[str, list[str]] = {}
+    assigned: set[str] = set()
+    for raw in raw_groups:
+        if not raw:
+            continue
+        members: list[str] = []
+        seen_in_grp: set[str] = set()
+        for cid in raw:
+            if cid in pos_map and cid not in assigned and cid not in seen_in_grp:
+                seen_in_grp.add(cid)
+                members.append(cid)
+        if len(members) >= 2:
+            members.sort(key=lambda cid: (*_birth_sort_key(tree, cid), pos_map[cid]))
+            for cid in members:
+                pid_to_group[cid] = members
+                assigned.add(cid)
+
+    blocks: list[list[str]] = []
+    emitted: set[str] = set()
+    for cid in ordered_ids:
+        if cid in emitted:
+            continue
+        grp = pid_to_group.get(cid)
+        if grp:
+            blocks.append(grp)
+            emitted.update(grp)
+        else:
+            blocks.append([cid])
+            emitted.add(cid)
+
+    def _block_sort_key(block: list[str]) -> tuple[int, str, int]:
+        earliest_date = min(_birth_sort_key(tree, cid) for cid in block)
+        earliest_pos = min(pos_map[cid] for cid in block)
+        return (earliest_date[0], earliest_date[1], earliest_pos)
+
+    blocks.sort(key=_block_sort_key)
+    return [cid for block in blocks for cid in block]
+
+
+def _sort_roots_oldest_first(tree: FamilyTree, roots: list[str]) -> list[str]:
+    """Ordnet mehrere Wurzelpersonen so, dass der älteste Stammvater/-mutter zuerst kommt."""
+    if len(roots) < 2:
+        return list(roots)
+
+    def _root_key(item: tuple[int, str]) -> tuple[int, str, int]:
+        orig_idx, pid = item
+        candidates = [pid, *(sp.id for sp in tree.spouses(pid))]
+        earliest = min(_birth_sort_key(tree, cid) for cid in candidates)
+        return (earliest[0], earliest[1], orig_idx)
+
+    return [pid for _, pid in sorted(enumerate(roots), key=_root_key)]
+
+
 def _reorder_for_twins(
     c_units: list[_Unit], fam: Family
 ) -> tuple[list[_Unit], list[list[int]]]:
@@ -315,7 +412,7 @@ def _build_descendant_units(
 
     effective_roots = [r for r in (root_ids or []) if r in tree.persons]
     if not effective_roots:
-        effective_roots = tree.top_roots()
+        effective_roots = _sort_roots_oldest_first(tree, tree.top_roots())
 
     # Jede Person darf nur einmal als Haupt-Knoten im Baum platziert werden
     claimed: set[str] = set()
@@ -346,7 +443,7 @@ def _build_descendant_units(
         children_by_fam: list[tuple[int, Family, list[_Unit]]] = []
         for fam in fams:
             c_units: list[_Unit] = []
-            for cid in fam.child_ids:
+            for cid in _sorted_child_ids(tree, fam):
                 cu = build_unit(cid)
                 if cu is not None:
                     c_units.append(cu)
@@ -1591,7 +1688,7 @@ def _build_subtree_from_ids(
                 twin_groups=sub_twins,
             )
     valid_roots = [r for r in (preferred_roots or []) if r in sub.persons]
-    sub.root_ids = valid_roots if valid_roots else sub.top_roots()
+    sub.root_ids = valid_roots if valid_roots else _sort_roots_oldest_first(sub, sub.top_roots())
     return sub
 
 
@@ -1608,7 +1705,7 @@ def split_tree_into_branches(
     """
     roots = [r for r in (root_ids or []) if r in tree.persons]
     if not roots:
-        roots = tree.top_roots()
+        roots = _sort_roots_oldest_first(tree, tree.top_roots())
 
     budget = max(4, int(max_persons_per_page))
     if not tree.persons or len(tree.persons) <= budget:
@@ -1654,7 +1751,7 @@ def split_tree_into_branches(
             for sp in src_tree.spouses(r):
                 overview_ids.add(sp.id)
             for fam in src_tree.partner_families(r):
-                for cid in fam.child_ids:
+                for cid in _sorted_child_ids(src_tree, fam):
                     if cid in src_tree.persons and cid not in seen_children and cid not in overview_ids:
                         seen_children.add(cid)
                         immediate_children.append(cid)
@@ -1732,7 +1829,7 @@ def split_tree_by_generations(
     """Teilt einen Stammbaum nach Generationstiefe in überlappende Seiten (z. B. Gen 1–2, 2–3, 3–4)."""
     roots = [r for r in (root_ids or []) if r in tree.persons]
     if not roots:
-        roots = tree.top_roots()
+        roots = _sort_roots_oldest_first(tree, tree.top_roots())
 
     span = max(1, int(gens_per_page))
     if not tree.persons:
@@ -1803,7 +1900,7 @@ def split_tree_by_generations(
         keep_ids = {pid for pid, g in gen_of.items() if g_start <= g <= g_end}
         start_gen_ids = [pid for pid in tree.persons if pid in keep_ids and gen_of[pid] == g_start]
         sub = _build_subtree_from_ids(tree, keep_ids, preferred_roots=None)
-        sub_roots = sub.top_roots()
+        sub_roots = _sort_roots_oldest_first(sub, sub.top_roots())
         if not sub_roots and start_gen_ids:
             sub_roots = [start_gen_ids[0]]
             sub.root_ids = list(sub_roots)
