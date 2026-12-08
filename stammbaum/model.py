@@ -85,17 +85,23 @@ class Person:
     birth_name: str = ""         # Geburtsname
     surname: str = ""            # (aktueller) Familienname
     gender: str = "d"            # m / f / d
+    title: str = ""              # z. B. Dr., Prof.
+    nickname: str = ""           # Spitzname
     birth_date: str = ""
     birth_place: str = ""
     death_date: str = ""
     death_place: str = ""
     photo: str = ""              # Dateipfad zum Bild (PNG/GIF)
     notes: str = ""
+    documents: list[str] = field(default_factory=list)  # Medienarchiv: Pfade zu Scans/Urkunden
     events: list[Event] = field(default_factory=list)
 
     def full_name(self) -> str:
-        parts = [p for p in (self.given_names, self.surname or self.birth_name) if p]
-        return " ".join(parts) or "(unbenannt)"
+        parts = [p for p in (self.title, self.given_names, self.surname or self.birth_name) if p]
+        name = " ".join(parts) or "(unbenannt)"
+        if self.nickname:
+            name += f' „{self.nickname}"'
+        return name
 
     def life_span(self) -> str:
         b = self.birth_date or "?"
@@ -115,6 +121,8 @@ class Person:
             birth_name=str(d.get("birth_name", "")),
             surname=str(d.get("surname", "")),
             gender=str(d.get("gender", "d")),
+            title=str(d.get("title", "")),
+            nickname=str(d.get("nickname", "")),
             birth_date=str(d.get("birth_date", "")),
             birth_place=str(d.get("birth_place", "")),
             death_date=str(d.get("death_date", "")),
@@ -122,6 +130,7 @@ class Person:
             photo=str(d.get("photo", "")),
             notes=str(d.get("notes", "")),
         )
+        p.documents = [str(x) for x in d.get("documents", [])]
         p.events = [Event.from_dict(e) for e in d.get("events", [])]
         return p
 
