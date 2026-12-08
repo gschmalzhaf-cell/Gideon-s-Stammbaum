@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release-Version (z. B. 1.5.2)"
+        description: "Release-Version (z. B. 1.6.0)"
         required: false
-        default: "1.5.2"
+        default: "1.6.0"
 
 permissions:
   contents: write
@@ -29,7 +29,7 @@ jobs:
             $version = $tag.TrimStart("v")
           } else {
             $version = "${{ inputs.version }}"
-            if (-not $version) { $version = "1.5.2" }
+            if (-not $version) { $version = "1.6.0" }
             $tag = "v$version"
           }
           echo "version=$version" >> $env:GITHUB_OUTPUT
@@ -110,22 +110,21 @@ jobs:
           ### Alternative: Portable Version
           - **``Gideons-Stammbaum-$ver-Windows-Portable.zip``** entpacken und ``GideonsStammbaum.exe`` direkt starten.
 
-          ### Neu in v1.5.0
-          - **Dynamische Ansicht:** Sanfte Einblend-Animation beim Neuzeichnen (abschaltbar per Animationen-Schalter in der Werkzeugleiste)
-          - **KI-Designvorschlag einfuegen:** Extern erstelltes Design-JSON per Copy & Paste direkt im KI-Design-Dialog uebernehmen
-          - **Neues Artwork "Festlich":** Konfetti & Funkeln (deterministisch aus dem Monogramm generiert) fuer Karte, PDF, SVG und Druck
-          - **Verbindungslinien klar erkennbar:** Heller Halo unter allen Linien in Ansicht, PDF und SVG
-          - **Hochzeitsdatum-, Zwillings- & Relations-Badges immer sichtbar:** Werden in Ansicht, PDF und SVG erst nach allen Karten gezeichnet; Checkbox-Inhalte im Editor scrollen automatisch in den sichtbaren Bereich
-          - **Kein Software-Name mehr in Ausdrucken & Exporten:** PDF, SVG, HTML-Familienchronik, Geburtstagskalender (.ics & HTML) und GEDCOM ohne Produktnamen
+          ### Neu in v1.6.0
+          - **Gemütliche & intuitive Storybook-Oberfläche („Familienatelier“):** Zweizeilige Werkzeugleiste mit Live-Farbvorschau (Theme-Swatch), Schnellzugriff **``📖 Familienbuch``**, erklärenden Tooltips, herzlicher Willkommens-Ansicht im leeren Zustand sowie modernisiertem Personen-Inspektor mit rundem Porträt-Medaillon & Direktaktionen.
+          - **Verspieltere, gemütliche Baum-Ansicht:** Bilderbuch-Rahmen mit Ziernaht, liebevoll überarbeitete Artworks (u. a. pastellfarbene *Wimpelkette* bei *Festlich*, goldene *Mondsichel* bei *Nachthimmel*, wilde *Blütensträuße* bei *Floral* & Blätterdach bei *Botanisch*), runde Porträt-Medaillons, organische Zweig-Knospen, weiche Herz-Paar-Pills, schwebendes Familien-Banner & sanftes Hover-Highlight.
+          - **Gemütlichere PDF-, SVG-, HTML- & Kalender-Exporte:** Warme Serif-Typografie (Times/Georgia), weiche Schatten, Herz-Akzente, runde Porträts in PDF & SVG sowie ein saisonal gestalteter HTML-Geburtstagskalender (``❄️``/``🌸``/``☀️``/``🍂``).
+          - **Bilder & Verse direkt auf den einzelnen Familienseiten:** Sowohl im PDF-Familienbuch (*Intelligentes Familienbuch* & *Generationen*) als auch in der HTML-Familienchronik erscheinen Trauverse, Ereignis-Sprüche und Polaroid-Fotos direkt auf jeder Familienseite; überzählige Erinnerungen werden automatisch auf angehängten **Familienalbum-Seiten** am Buchende gesammelt (alle ``→ S. 2``-Verweise bleiben exakt erhalten).
+          - **2 neue Themes (jetzt 17 Designs):** ***Bilderbuch*** (neuer Standard mit warmem Papier, Salbeigrün & Terrakotta) und ***Kuschelig*** (florales Doppelrahmen-Design).
 
-          
-          ### Weitere Highlights (v1.1.0 – v1.3.0)
-          - **Verspieltes Poster- & Karten-Design, 14 Themes & KI-Designvorschlag:** Abgerundete Personenkarten, Monogramm-Avatare, geschwungene Verbindungslinien, 6 dekorative Artworks, 4 dynamische Layouts, automatisches Hoch-/Querformat und intelligente Seitenaufteilung (Familienbuch, Generationen, Poster-Kacheln)
-          - **Modernisiertes App-Design & Dark Mode:** Einheitliche Oberfläche passend zu allen Themes – inklusive echtem Dark Mode für *Modern* und *Nachthimmel*
-          - **Geburtsname, weitere Vornamen & Namensänderungen:** Geburtsname als Standard-Nachname mit optionalem aktuellem Familiennamen, weitere Vornamen sowie optionaler Geburtsvorname (inkl. GEDCOM-Import/Export)
-          - **2. Ehe / Mehrfach-Partnerschaften & Zwillinge:** Überschneidungsfreie Darstellung mehrerer Partnerschaften, klassische Zwillings-V-Verbindung in Karte, PDF & SVG sowie flexible Elternzuordnung (leiblich, Adoption, Pflege, Stiefeltern)
-          - **KI-Assistent (Mistral, Google Gemini & Antigravity):** Freitext-Schnellerfassung direkt aus Familienbeschreibungen, automatische HTML-Familienchronik sowie Biografie-Entwurf pro Person
-          - **Sanduhr-Ansicht, Verwandtschaftsrechner, Plausibilitätsprüfung & Portables Medien-Paket (``.stammbaum.zip``):** Alle Werkzeuge und Medien in einer Datei sichern und teilen
+          ### Weitere Highlights (v1.1.0 – v1.5.2)
+          - **Design-System „Chronik & Aquarell“ (v1.5.2), Trauvers & Ereignis-Bilder (v1.5.1), Einblend-Animation & „Festlich“-Artwork (v1.5.0):** Scharfe Archivpapier-Optik mit Bodoni Moda / Crimson Pro / Spline Sans Mono in der HTML-Chronik, Trauvers & Sprüche mit Bildern pro Ereignis sowie markenfreie Exporte.
+          - **4 dynamische Layouts, 7 Artworks & KI-Designvorschlag:** *Klassisch*, *Lebensbaum*, *Kompakt quer* und *Fächer / Kreis-Stammbaum*, abgerundete Personenkarten, Monogramm-Avatare, geschwungene Verbindungslinien und intelligente Seitenaufteilung (Familienbuch, Generationen, Poster-Kacheln).
+          - **Modernisiertes App-Design & Dark Mode:** Einheitliche Oberfläche passend zu allen 17 Themes – inklusive echtem Dark Mode für *Modern* und *Nachthimmel*.
+          - **Geburtsname, weitere Vornamen & Namensänderungen:** Geburtsname als Standard-Nachname mit optionalem aktuellem Familiennamen, weitere Vornamen sowie optionaler Geburtsvorname (inkl. GEDCOM-Import/Export).
+          - **2. Ehe / Mehrfach-Partnerschaften & Zwillinge:** Überschneidungsfreie Darstellung mehrerer Partnerschaften, klassische Zwillings-V-Verbindung in Karte, PDF & SVG sowie flexible Elternzuordnung (leiblich, Adoption, Pflege, Stiefeltern).
+          - **KI-Assistent (Mistral, Google Gemini & Antigravity):** Freitext-Schnellerfassung direkt aus Familienbeschreibungen, automatische HTML-Familienchronik sowie Biografie-Entwurf pro Person.
+          - **Sanduhr-Ansicht, Verwandtschaftsrechner, Plausibilitätsprüfung, Geburtstagskalender & Portables Medien-Paket (``.stammbaum.zip``):** Alle Werkzeuge und Medien in einer Datei sichern und teilen.
 
           ### Bewährte Kernfunktionen
           - Umfangreiche Personenerfassung (Vornamen, weitere Vornamen, Geburts- & Familiennamen, Titel, Spitzname, Daten, Orte, Notizen, Lebens- & Familienereignisse)
@@ -134,4 +133,6 @@ jobs:
           - Ansicht & Druck begrenzbar auf Nachfahren, Vorfahren, Sanduhr oder Nebenzweig ab ausgewählter Person
           - Rückgängig/Wiederholen, Suche, Zeitstrahl, Statistik, Dokumentenarchiv, GEDCOM-Import/Export, automatische Backups und optionaler Kennwortschutz
           "@
-          gh release create $tag $setup $zip --title "Gideon's Stammbaum $ver (Windows)" --notes $notes
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          [System.IO.File]::WriteAllText($notesFile, $notes, [System.Text.UTF8Encoding]::new($false))
+          gh release create $tag $setup $zip --title "Gideon's Stammbaum $ver (Windows)" --notes-file $notesFile

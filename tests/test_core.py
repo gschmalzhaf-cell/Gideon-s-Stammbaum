@@ -8,6 +8,7 @@ import re
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from datetime import date
@@ -40,6 +41,7 @@ from stammbaum.analysis import (
 from stammbaum.bundle import export_bundle, import_bundle
 from stammbaum.crypto import decrypt_bytes, encrypt_bytes
 from stammbaum.gedcom import export_gedcom, from_gedcom_date, import_gedcom, to_gedcom_date
+from stammbaum.i18n import STRINGS
 from stammbaum.layout import (
     BOX_H,
     BOX_W,
@@ -67,6 +69,7 @@ from stammbaum.pdfexport import PDF, export_svg, export_view
 from stammbaum.stats import compute_statistics, timeline
 from stammbaum.themes import (
     ARTWORK_STYLES,
+    DEFAULT_THEME,
     LAYOUT_STYLES,
     LAYOUT_STYLES_EN,
     MM_TO_PT,
@@ -2209,6 +2212,322 @@ class TestV16ChronikAquarellDesignSystem(unittest.TestCase):
             self.assertTrue(pdf_out.read_bytes().startswith(b"%PDF-1.4"))
 
 
+_TINY_JPG = base64.b64decode(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/"
+    "2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAIAAgDASIAAhEBAxEB/"
+    "8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2Jygg"
+    "kKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXG"
+    "x8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAEC"
+    "AxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhY"
+    "aHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDLooor50+2P//Z"
+)
+
+_FORBIDDEN_BRANDING = (
+    "Gideon's Stammbaum",
+    "GideonsStammbaum",
+    "Gideon&rsquo;s Stammbaum",
+    "zusammengestellt mit",
+    "Erstellt mit",
+    "GIDEONS_STAMMBAUM",
+)
+
+
+def _unique_jpeg_bytes(idx: int) -> bytes:
+    """Erzeugt gültige 8x8-JPEG-Bytes mit eindeutigem COM-Marker für Deduplizierungstests."""
+    marker = f"IMG{idx:04d}".encode("ascii")
+    return b"\xff\xd8\xff\xfe" + len(marker + b"\x00\x00").to_bytes(2, "big") + marker + _TINY_JPG[2:]
+
+
+def _decompress_pdf_page_streams(pdf_bytes: bytes) -> list[str]:
+    streams: list[str] = []
+    for match in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", pdf_bytes, flags=re.DOTALL):
+        try:
+            streams.append(zlib.decompress(match.group(1)).decode("latin-1"))
+        except zlib.error:
+            pass
+    return streams
+
+
+def _assert_pdf_streams_balanced(testcase: unittest.TestCase, streams: list[str]) -> None:
+    testcase.assertTrue(streams)
+    for idx, stream in enumerate(streams):
+        no_strings = re.sub(r"\((?:\\.|[^\\)])*\)", " () ", stream)
+        q_depth = 0
+        bt_depth = 0
+        for tok in no_strings.split():
+            if tok == "q":
+                q_depth += 1
+            elif tok == "Q":
+                q_depth -= 1
+                testcase.assertGreaterEqual(q_depth, 0, f"Stream {idx}: unmatched Q")
+            elif tok == "BT":
+                bt_depth += 1
+                testcase.assertEqual(bt_depth, 1, f"Stream {idx}: nested BT")
+            elif tok == "ET":
+                bt_depth -= 1
+                testcase.assertEqual(bt_depth, 0, f"Stream {idx}: unmatched ET")
+        testcase.assertEqual(q_depth, 0, f"Stream {idx}: unclosed q state")
+        testcase.assertEqual(bt_depth, 0, f"Stream {idx}: unclosed BT state")
+
+
+class TestV16CozyOverhaulAndBookMemories(unittest.TestCase):
+    def test_new_themes_default_and_i18n_parity(self):
+        self.assertEqual(len(THEMES), 17)
+        self.assertEqual(len(ARTWORK_STYLES), 7)
+        self.assertIn("Bilderbuch", THEMES)
+        self.assertIn("Kuschelig", THEMES)
+        self.assertEqual(DEFAULT_THEME, "Bilderbuch")
+
+        bilderbuch = get_theme("Bilderbuch")
+        self.assertEqual(bilderbuch["artwork"], "botanical")
+        self.assertEqual(bilderbuch["card_style"], "banner")
+        self.assertEqual(bilderbuch["card_radius"], 15.0)
+        self.assertFalse(bilderbuch["is_dark"])
+
+        kuschelig = get_theme("Kuschelig")
+        self.assertEqual(kuschelig["artwork"], "floral")
+        self.assertEqual(kuschelig["card_style"], "double_border")
+        self.assertEqual(kuschelig["card_radius"], 14.0)
+        self.assertFalse(kuschelig["is_dark"])
+
+        self.assertEqual(set(STRINGS["de"].keys()), set(STRINGS["en"].keys()))
+        for lang in ("de", "en"):
+            for key, val in STRINGS[lang].items():
+                self.assertIsInstance(val, str)
+                self.assertTrue(val, f"Empty i18n value for {lang}.{key}")
+                val.encode("utf-8")
+
+    def test_pdf_book_modes_with_memories_and_overflow_album(self):
+        tree = build_large_four_gen_tree()
+        root_m = tree.get_person(tree.root_ids[0])
+        root_fam = tree.partner_families(root_m.id)[0]
+        root_fam.marriage_verse = "Liebe traegt uns durch alle Zeiten – 1. Kor 13"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            portrait = tmp_path / "portrait_root.jpg"
+            portrait.write_bytes(_unique_jpeg_bytes(0))
+            root_m.photo = str(portrait)
+
+            ev_imgs = []
+            for idx in range(1, 10):
+                p_img = tmp_path / f"mem_{idx}.jpg"
+                p_img.write_bytes(_unique_jpeg_bytes(idx))
+                ev_imgs.append(str(p_img))
+
+            root_m.events.append(
+                Event(
+                    kind="Taufe",
+                    date="01.04.1920",
+                    place="Freiburg",
+                    verse="Der Herr behuete deinen Ausgang und Eingang",
+                    images=ev_imgs[:5],
+                )
+            )
+            # Zweig-Personen mit eigenen Versen & Bildern anreichern, um Familienalbum-Überlauf auszulösen
+            branch_fams = [f for f in tree.families.values() if f.id != root_fam.id]
+            branch_fams[0].marriage_verse = "Gemeinsam wachsen unter einem Dach"
+            for idx, fam in enumerate(branch_fams[:4], start=1):
+                if fam.partner_ids:
+                    partner = tree.get_person(fam.partner_ids[0])
+                    if partner is not None:
+                        partner.events.append(
+                            Event(
+                                kind="Konfirmation",
+                                date=f"196{idx}",
+                                verse=f"Zweigvers Nummer {idx}: Mut und Zuversicht",
+                                images=[ev_imgs[(idx + 3) % len(ev_imgs)]],
+                            )
+                        )
+
+            for mode in ("smart_branches", "generations"):
+                pdf_out = tmp_path / f"book_{mode}.pdf"
+                pages = export_view(
+                    tree,
+                    pdf_out,
+                    view="all",
+                    mode=mode,
+                    theme_name="Bilderbuch",
+                    include_memories=True,
+                )
+                self.assertGreaterEqual(pages, 3)
+                raw = pdf_out.read_bytes()
+                self.assertTrue(raw.startswith(b"%PDF-1.4"))
+                self.assertIn(b"/Subtype /Image", raw)
+                self.assertIn(b"/DCTDecode", raw)
+                self.assertIn(b"/Times-Bold", raw)
+                self.assertIn(b"/Times-Italic", raw)
+
+                streams = _decompress_pdf_page_streams(raw)
+                _assert_pdf_streams_balanced(self, streams)
+                joined = "\n".join(streams)
+
+                self.assertIn("S. 2", streams[0], f"Missing S. 2 cross-ref on page 1 in {mode}")
+                self.assertIn("Familienalbum", streams[-1], f"Missing overflow Familienalbum in {mode}")
+                self.assertNotIn("Familienalbum", streams[0])
+                self.assertIn("Liebe traegt uns durch alle Zeiten", joined)
+                self.assertIn("Der Herr behuete deinen Ausgang und Eingang", joined)
+                for forbidden in _FORBIDDEN_BRANDING:
+                    self.assertNotIn(forbidden, joined)
+
+    def test_pdf_fit_without_memories_fonts_and_svg_xml_embedded_photos(self):
+        tree = build_sample_tree()
+        gideon = tree.get_person(tree.root_ids[0])
+        fam = tree.partner_families(gideon.id)[0]
+        fam.marriage_verse = "Unsichtbarer Vers bei include_memories=False"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            portrait = tmp_path / "gideon.jpg"
+            portrait.write_bytes(_unique_jpeg_bytes(42))
+            gideon.photo = str(portrait)
+            ev_img = tmp_path / "taufe.jpg"
+            ev_img.write_bytes(_unique_jpeg_bytes(43))
+            gideon.events.append(Event(kind="Taufe", date="1950", verse="Taufspruch Test", images=[str(ev_img)]))
+
+            pdf_fit = tmp_path / "fit_nomem.pdf"
+            pages = export_view(
+                tree,
+                pdf_fit,
+                view="all",
+                mode="fit",
+                theme_name="Kuschelig",
+                include_memories=False,
+            )
+            self.assertEqual(pages, 1)
+            raw = pdf_fit.read_bytes()
+            self.assertTrue(raw.startswith(b"%PDF-1.4"))
+            self.assertIn(b"/Times-Bold", raw)
+            self.assertIn(b"/Times-Italic", raw)
+            self.assertIn(b"/WinAnsiEncoding", raw)
+            streams = _decompress_pdf_page_streams(raw)
+            _assert_pdf_streams_balanced(self, streams)
+            joined = "\n".join(streams)
+            self.assertNotIn("Erinnerungen & Verse", joined)
+            self.assertNotIn("Familienalbum", joined)
+            self.assertNotIn("Unsichtbarer Vers", joined)
+
+            # SVG: wohlgeformtes XML, kreisförmiges Foto via <clipPath> + <image>, Standardtitel & ohne Branding
+            svg_out = tmp_path / "bilderbuch.svg"
+            export_svg(tree, svg_out, view="all", theme_name="Bilderbuch", motto="Wurzeln & Flügel")
+            svg_text = svg_out.read_text(encoding="utf-8")
+            root = ET.fromstring(svg_text)
+            self.assertTrue(root.tag.endswith("svg"))
+            self.assertIn("<image", svg_text)
+            self.assertIn("<clipPath", svg_text)
+            self.assertIn("Familienstammbaum</text>", svg_text)
+            for forbidden in _FORBIDDEN_BRANDING:
+                self.assertNotIn(forbidden, svg_text)
+
+            # Chronik & Aquarell behält scharfe Ecken in SVG & PDF
+            svg_ca = tmp_path / "chronik_aquarell.svg"
+            export_svg(tree, svg_ca, view="all", theme_name="Chronik & Aquarell")
+            svg_ca_text = svg_ca.read_text(encoding="utf-8")
+            ET.fromstring(svg_ca_text)
+            self.assertIn('rx="0.0"', svg_ca_text)
+
+    def test_html_chronicle_family_galleries_polaroids_and_branch_verse(self):
+        tree = build_sample_tree()
+        gideon = tree.get_person(tree.root_ids[0])
+        clara = next(p for p in tree.persons.values() if p.given_names == "Clara")
+        fam = tree.partner_families(gideon.id)[0]
+        fam.marriage_verse = "Was Gott zusammenfügt, bleibt bestehen"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            p_photo = tmp_path / "gideon_port.jpg"
+            p_photo.write_bytes(_unique_jpeg_bytes(10))
+            gideon.photo = str(p_photo)
+
+            ev_photo1 = tmp_path / "taufe_clara.jpg"
+            ev_photo1.write_bytes(_unique_jpeg_bytes(11))
+            doc_photo = tmp_path / "familienbild.png"
+            doc_photo.write_bytes(_TINY_PNG)
+
+            clara.events.append(
+                Event(
+                    kind="Taufe",
+                    date="1975",
+                    verse="Von allen Seiten umgibst du mich",
+                    images=[str(ev_photo1)],
+                )
+            )
+            gideon.documents.append(str(doc_photo))
+
+            out_all = tmp_path / "chronik_v16.html"
+            generate_chronicle_html(
+                tree, out_all, view="all", theme_name="Bilderbuch", config=None, use_ai=False
+            )
+            html_text = out_all.read_text(encoding="utf-8")
+            self.assertIn("<!DOCTYPE html>", html_text)
+            self.assertIn('class="family-card"', html_text)
+            self.assertIn("family-verses-gallery", html_text)
+            self.assertIn("family-photo-gallery", html_text)
+            self.assertIn("polaroid-img", html_text)
+            self.assertIn("Von allen Seiten umgibst du mich", html_text)
+            self.assertIn("Was Gott zusammenfügt, bleibt bestehen", html_text)
+            self.assertIn("corner-svg", html_text)
+            self.assertIn("<svg", html_text)
+            self.assertIn("data:image/jpeg;base64,", html_text)
+            for forbidden in _FORBIDDEN_BRANDING:
+                self.assertNotIn(forbidden, html_text)
+
+            # Zweigansicht behält marriage_verse ebenfalls
+            out_branch = tmp_path / "chronik_branch_v16.html"
+            generate_chronicle_html(
+                tree,
+                out_branch,
+                focus_id=gideon.id,
+                view="descendants",
+                theme_name="Kuschelig",
+                config=None,
+                use_ai=False,
+            )
+            branch_text = out_branch.read_text(encoding="utf-8")
+            self.assertIn("Was Gott zusammenfügt, bleibt bestehen", branch_text)
+            self.assertIn("family-verses-gallery", branch_text)
+            self.assertIn("family-photo-gallery", branch_text)
+
+    def test_html_birthday_calendar_seasonal_styling_and_branding_free(self):
+        tree = FamilyTree()
+        p_win = tree.add_person(Person(given_names="Lukas", surname="Winter", gender="m", birth_date="15.01.1980"))
+        p_spr = tree.add_person(Person(given_names="Klara", surname="Frühling", gender="f", birth_date="20.04.1982"))
+        p_sum = tree.add_person(Person(given_names="Emil", surname="Sommer", gender="m", birth_date="10.07.2008"))
+        p_aut = tree.add_person(Person(given_names="Nora", surname="Herbst", gender="f", birth_date="05.10.2011"))
+        fam = tree.link_partners(p_win.id, p_spr.id, relation_type="married")
+        fam.marriage_date = "18.06.2005"
+        tree.link_existing_child(fam.id, p_sum.id)
+        tree.link_existing_child(fam.id, p_aut.id)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            for theme_name in ("Bilderbuch", "Kuschelig", "Nachthimmel", "Chronik & Aquarell"):
+                cal_path = tmp_path / f"cal_{theme_name.replace(' ', '_')}.html"
+                export_birthday_calendar_html(
+                    tree,
+                    cal_path,
+                    theme_name=theme_name,
+                    include_deceased=True,
+                    include_anniversaries=True,
+                    title="Familien-Geburtstagskalender",
+                )
+                cal_text = cal_path.read_text(encoding="utf-8")
+                self.assertIn("<!DOCTYPE html>", cal_text)
+                self.assertIn("Familien-Geburtstagskalender", cal_text)
+                for month_name in GERMAN_MONTHS:
+                    self.assertIn(month_name, cal_text)
+                for season_cls in ("season-winter", "season-spring", "season-summer", "season-autumn"):
+                    self.assertIn(season_cls, cal_text)
+                for icon in ("❄️", "🌸", "☀️", "🍂"):
+                    self.assertIn(icon, cal_text)
+                self.assertIn("cal-corner-svg", cal_text)
+                if theme_name == "Chronik & Aquarell":
+                    self.assertIn("--card-radius: 0px", cal_text)
+                for forbidden in _FORBIDDEN_BRANDING:
+                    self.assertNotIn(forbidden, cal_text)
+
+
 if __name__ == "__main__":
     unittest.main()
+
 

@@ -4,11 +4,28 @@ Windows-Desktop-Software zum einfachen Erfassen, Gestalten und Drucken des eigen
 
 ## Installation unter Windows (empfohlen)
 
-1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.5.2.exe`** herunterladen.
+1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.6.0.exe`** herunterladen.
 2. Doppelklicken und dem Installations-Assistenten folgen (keine Python-Installation und standardmäßig keine Administratorrechte nötig).
 3. Über das Startmenü oder die Desktop-Verknüpfung starten.
 
 Alternativ steht im Release auch eine **Portable-ZIP-Version** bereit (einfach entpacken und `GideonsStammbaum.exe` starten).
+
+## Neu in Version 1.6.0
+
+- **Gemütliches & intuitives „Familienatelier“ (Storybook GUI)**:
+  - Zweizeilige Studio-Werkzeugleiste mit **Live-Farbvorschau** (*Theme-Swatch*) direkt neben der Design-Auswahl, Schnellzugriff **📖 Familienbuch** (1-Klick zur illustrierten HTML-Familienchronik), konsolidiertem **🖼 Hintergrund ▾**-Menü und erklärenden Tooltips.
+  - Herzliche **Willkommens-Ansicht** im leeren Zustand (*Familienatelier* mit Direktstart für Beispiel-Familie, erste Person oder Datei öffnen).
+  - Modernisierter **Personen-Inspektor** mit rundem Porträt-Medaillon bzw. Pastell-Monogramm, Lebensdaten- & Ereignis-Chips, Direkt-Schnellaktionen, klar gruppierten Abschnitten und Doppelklick-Bearbeitung für Ereignisse.
+- **Verspieltere, gemütliche Baum-Ansicht (Canvas)**:
+  - Warmer Bilderbuch-Rahmen mit Ziernaht (bei *Chronik & Aquarell* weiterhin mit präzisen scharfen Ecken), schwebendes Familien-Banner über dem Stammbaum sowie liebevoll verfeinerte Dekor-Artworks (u. a. pastellfarbene **Wimpelkette** bei *Festlich*, goldene **Mondsichel** & Sternbilder bei *Nachthimmel*, wilde **Blütensträuße** bei *Floral* und Blätterdach/Wurzeln bei *Botanisch*).
+  - **Runde Porträt-Medaillons** bzw. zweifach umrandete Pastell-Monogramme, warme Serif-Namen, dezente Story-Badges (`❝` / `🖼` / `✎`), organische **Zweig-Knospen** an Verästelungen, weiche **Herz-Paar-Pills**, Pill-Legende und sanftes **Hover-Highlight**.
+- **Bilder & Verse direkt auf den einzelnen Familienseiten (PDF-Buch & HTML-Chronik)**:
+  - Im PDF-Druck (*Intelligentes Familienbuch* & *Generationen*, im Druckdialog optional zu-/abschaltbar) sowie in der **HTML-Familienchronik** erscheinen Trauverse, Ereignis-Sprüche (z. B. Tauf- oder Konfirmationsspruch) und Polaroid-Fotos direkt auf der jeweiligen Familienseite.
+  - Erinnerungen, die keinen Platz mehr auf einer Familienseite finden, werden im PDF automatisch auf zusätzlichen **Familienalbum-Seiten** am Buchende angehängt – alle Seitenverweise (`→ S. 2`) bleiben exakt erhalten.
+- **Gemütlichere Exporte (PDF, SVG, HTML-Chronik & Geburtstagskalender)**:
+  - Warme Serif-Typografie (`Times` in PDF, `Georgia` in SVG/GUI), weiche Schatten, runde Porträt-Ausschnitte in PDF & SVG, Polaroid-Karten & Kapitel-Leiste in der HTML-Chronik sowie ein **saisonal gestalteter HTML-Geburtstagskalender** (`❄️` Winter, `🌸` Frühling, `☀️` Sommer, `🍂` Herbst).
+- **2 neue Themes *Bilderbuch* & *Kuschelig* (jetzt 17 Designs)**:
+  - ***Bilderbuch*** ist das neue Standard-Theme (warmes Papier `#FBF4E6`, Salbeigrün, Terrakotta, abgerundete Banner-Karten & botanisches Artwork); ***Kuschelig*** ergänzt ein warmes florales Doppelrahmen-Design.
 
 ## Neu in Version 1.5.2
 
@@ -80,8 +97,9 @@ pythonw main.py
   (Geburt, Taufe, **Konfirmation**, Hochzeit, Scheidung, Adoption, Umzug, Beruf,
   **Lebensweisheit** …) – je Ereignis optional mit **Spruch/Vers** (z. B. Taufspruch,
   Konfirmationsspruch) und **beliebig vielen Bildern**. Verheirateten Paaren kann ein
-  **Trauvers** hinterlegt werden. Sprüche & Bilder erscheinen in der HTML-Familienchronik
-  und landen über das Medien-Bundle automatisch im `.stammbaum.zip`.
+  **Trauvers** hinterlegt werden. Sprüche & Bilder erscheinen direkt auf den
+  Familienseiten der **HTML-Familienchronik** und des **PDF-Familienbuchs** (inkl.
+  angehängter Familienalbum-Seiten) und landen über das Medien-Bundle automatisch im `.stammbaum.zip`.
 - **Flexible Eltern-, Mehrfachehen- & Zwillingsverwaltung**:
   - Beliebige zwei (oder ein) Elternteile pro Kind zuordnen – **auch unverheiratete
     Eltern**, Patchwork-Familien, **2./3. Ehe**, Alleinerziehende sowie **Adoptiv-,
@@ -93,33 +111,37 @@ pythonw main.py
     mit eigener Linienart, Farbcodierung, vollen Hochzeitsdaten-Pills und Legende.
   - Vorhandene Personen nachträglich als Partner oder Kinder verknüpfen.
 - **Foto & Monogramm-Avatar je Person**: JPG, PNG, GIF, BMP, WEBP als Foto hinterlegen –
-  ohne Foto erscheint automatisch ein charmanter runder Pastell-Monogramm-Avatar auf Karte,
-  PDF und SVG.
-- **15 künstlerische Designs, 5 Kartenstile & 7 Poster-Artworks (inkl. Dark Mode)**:
-  *Klassisch, Modern, Natur, Elegant, Pergament, Ozean, Königlich, Aquarell, Nachthimmel,
-  Kirschblüte, Bauhaus, Antik-Urkunde, Lebensbaum, Familienfest* und das neue
-  ***Chronik & Aquarell*** (Design-System: warmes Archivpapier `#FCF9F2`, Sepia-Tinte,
-  Salbeigrün, Terrakotta-Akzent, scharfe Ecken, Aquarell-Vignetten; die HTML-Familienchronik
-  nutzt dann Bodoni Moda / Crimson Pro / Spline Sans Mono) – mit abgerundeten
-  Karten, geschwungenen oder rechtwinkligen Linien, vollständig abgestimmter App-Oberfläche
-  sowie frei wählbarer Hintergrundfarbe oder eigenem Hintergrundbild.
+  erscheint als **rundes Porträt-Medaillon** (oder ohne Foto als charmanter runder
+  Pastell-Monogramm-Avatar) in App, Inspektor, PDF und SVG.
+- **17 künstlerische Designs, 5 Kartenstile & 7 Poster-Artworks (inkl. Dark Mode)**:
+  ***Bilderbuch*** (neuer Standard), ***Kuschelig***, *Klassisch, Modern, Natur, Elegant,
+  Pergament, Ozean, Königlich, Aquarell, Nachthimmel, Kirschblüte, Bauhaus, Antik-Urkunde,
+  Lebensbaum, Familienfest* und ***Chronik & Aquarell*** (Design-System: warmes
+  Archivpapier `#FCF9F2`, Sepia-Tinte, Salbeigrün, Terrakotta-Akzent, scharfe Ecken,
+  Aquarell-Vignetten; die HTML-Familienchronik nutzt dann Bodoni Moda / Crimson Pro /
+  Spline Sans Mono) – mit Bilderbuch-Zierrahmen, abgerundeten (oder bei *Chronik & Aquarell*
+  scharfen) Karten, geschwungenen oder rechtwinkligen Linien, vollständig abgestimmter
+  App-Oberfläche („Familienatelier“) sowie frei wählbarer Hintergrundfarbe oder eigenem Hintergrundbild.
 - **4 dynamische Layouts & 5 Ansichten**: *Klassisch*, *Lebensbaum*, *Kompakt quer* und
   *Fächer / Kreis-Stammbaum*, kombinierbar mit Gesamter Stammbaum, Nachfahren, Vorfahren,
   **Sanduhr-Ansicht (Vorfahren + Nachfahren ab Auswahl)** und Nebenzweig.
 - **Druck / Export als PDF, SVG & HTML-Familienchronik**:
-  - **Intelligentes Familienbuch** (Übersicht + Zweig-Seiten mit `→ S. …`-Verweisen),
-    **Generationen-Aufteilung**, **1-Seiten-Poster (A0–A3)**, **Poster-Kacheln mit
-    Schnittmarken**, Buchformate (A4/A5/US-Letter) oder **beliebiges Format in mm**
-    mit automatischer Querformat-Erkennung, eigenem Titel, Motto, Dekor-Artwork und Linienstil.
-  - Druckfertiges **HTML-Familienchronik-Buch** mit Deckblatt, Inhaltsverzeichnis,
-    Personenkarten und Zeitstrahl.
+  - **Intelligentes Familienbuch** (Übersicht + Zweig-Seiten mit `→ S. …`-Verweisen,
+    optional inkl. **Bildern & Versen direkt auf den Familienseiten** sowie angehängten
+    **Familienalbum-Seiten**), **Generationen-Aufteilung**, **1-Seiten-Poster (A0–A3)**,
+    **Poster-Kacheln mit Schnittmarken**, Buchformate (A4/A5/US-Letter) oder **beliebiges
+    Format in mm** mit automatischer Querformat-Erkennung, eigenem Titel, Motto, Dekor-Artwork und Linienstil.
+  - Druckfertiges **HTML-Familienchronik-Buch** (1-Klick über **📖 Familienbuch**) mit
+    Deckblatt, Inhaltsverzeichnis, Kapitel-Leiste, reich gestalteten **Familienseiten**
+    (inkl. Trauvers, Ereignis-Sprüchen & Polaroid-Fotos), Personenkarten und illustriertem Zeitstrahl.
 - **Analyse-Werkzeuge**:
   - **Verwandtschaftsrechner**: Berechnet den Verwandtschaftsgrad beliebiger zwei
     Personen inkl. klickbarem Verbindungspfad.
   - **Plausibilitätsprüfung**: Erkennt Datumsfehler, ungewöhnliche Eltern-Alter,
     mögliche Duplikate und isolierte Personen (Doppelklick springt zur Person).
   - **Geburtstags- & Jubiläumskalender**: Zeigt anstehende Geburtstage und
-    Hochzeitsjubiläen (inkl. Namen wie Silber-/Goldhochzeit).
+    Hochzeitsjubiläen (inkl. Namen wie Silber-/Goldhochzeit) mit **saisonalem, druckbarem
+    HTML-Geburtstagskalender** (`❄️`/`🌸`/`☀️`/`🍂`) und **`.ics`-Export**.
 - **KI-Assistent (Mistral / Gemini / Antigravity + Offline-Designgenerator)**:
   - **KI-Designvorschlag**: Schlägt passend zu Familiennamen, Orten und Anlass ein
     maßgeschneidertes Design mit Farbpalette, Motto, Monogramm und Layout vor (online mit
@@ -144,18 +166,18 @@ main.py                  Einstiegspunkt (inkl. Datei-Parameter)
 assets/                  Windows-Anwendungssymbol (icon.ico / icon.png)
 packaging/installer.iss  Inno-Setup-Skript für den Windows-Installer
 stammbaum/
-  app.py                 Tkinter-GUI (Karte, 14 Themes, 4 Layouts, KI-Design, Tab-Editor, Dialoge)
+  app.py                 Tkinter-GUI (Familienatelier, Karte, 17 Themes, 4 Layouts, KI-Design, Tab-Editor, Dialoge)
   model.py               Datenmodell, flexible Beziehungen, Teilbaum-Filter & JSON
   layout.py              Klassisch-, Lebensbaum-, Horizontal-, Radial-, Ahnen- & Sanduhr-Layout + Seiten-Splitter
-  pdfexport.py           PDF- & SVG-Export (Familienbuch, Generationen, Poster, Kacheln, Artworks, Kurven)
-  analysis.py            Verwandtschaftsrechner, Plausibilitätsprüfung & Kalender
-  ai_assistant.py        KI-Bridge (Mistral/Gemini/Antigravity), KI-Designvorschlag & HTML-Familienchronik
+  pdfexport.py           PDF- & SVG-Export (Familienbuch mit Bildern/Versen & Familienalbum, Generationen, Poster, Kacheln, Artworks, Kurven)
+  analysis.py            Verwandtschaftsrechner, Plausibilitätsprüfung & saisonaler Geburtstagskalender
+  ai_assistant.py        KI-Bridge (Mistral/Gemini/Antigravity), KI-Designvorschlag & illustrierte HTML-Familienchronik
   bundle.py              Portables Medien-Paket (.stammbaum.zip) Export & Import
   gedcom.py              GEDCOM-Import/Export (inkl. Beziehungs- & Kind-Typen)
   crypto.py              Kennwortschutz (PBKDF2 + HMAC)
   stats.py               Statistik + Zeitstrahl
   i18n.py                Sprachpakete (Deutsch/Englisch)
-  themes.py              14 Designs, 5 Kartenstile, 6 Artworks, 4 Layouts, Custom-Themes & Seitenformate
+  themes.py              17 Designs, 5 Kartenstile, 7 Artworks, 4 Layouts, Custom-Themes & Seitenformate
 tests/test_core.py       Unit-Tests
 examples/                Beispiel-Stammbaum (Musterfamilie)
 ```

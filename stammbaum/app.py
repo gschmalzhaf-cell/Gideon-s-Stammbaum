@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import os
@@ -60,10 +61,17 @@ from .themes import (
 )
 
 try:
-    from PIL import Image as _PILImage, ImageTk as _PILImageTk
+    from PIL import (
+        Image as _PILImage,
+        ImageDraw as _PILImageDraw,
+        ImageOps as _PILImageOps,
+        ImageTk as _PILImageTk,
+    )
     HAS_PILLOW = True
 except ImportError:  # pragma: no cover
     _PILImage = None
+    _PILImageDraw = None
+    _PILImageOps = None
     _PILImageTk = None
     HAS_PILLOW = False
 
@@ -74,6 +82,7 @@ VIEW_KEYS = ("all", "descendants", "ancestors", "hourglass", "branch")
 LAYOUT_KEYS = ("classic", "tree_up", "horizontal", "radial")
 GENDER_KEYS = ("m", "f", "d")
 UI_FONT = "Segoe UI" if sys.platform == "win32" else "TkDefaultFont"
+UI_SERIF_FONT = "Georgia"
 
 
 def _shift_hex(hex_color: str, delta: int) -> str:
@@ -88,6 +97,38 @@ def _shift_hex(hex_color: str, delta: int) -> str:
         return f"#{r:02x}{g:02x}{b:02x}"
     except ValueError:
         return hex_color
+
+
+def _blend_hex(c1: str, c2: str, t: float) -> str:
+    """Mischt zwei #rrggbb-Farben linear (t=0 -> c1, t=1 -> c2)."""
+    s1 = (c1 or "").strip().lstrip("#")
+    s2 = (c2 or "").strip().lstrip("#")
+    if len(s1) != 6:
+        return c2 if len(s2) == 6 else "#cccccc"
+    if len(s2) != 6:
+        return c1
+    ratio = max(0.0, min(1.0, float(t)))
+    try:
+        r1, g1, b1 = int(s1[0:2], 16), int(s1[2:4], 16), int(s1[4:6], 16)
+        r2, g2, b2 = int(s2[0:2], 16), int(s2[2:4], 16), int(s2[4:6], 16)
+        r = max(0, min(255, int(round(r1 + (r2 - r1) * ratio))))
+        g = max(0, min(255, int(round(g1 + (g2 - g1) * ratio))))
+        b = max(0, min(255, int(round(b1 + (b2 - b1) * ratio))))
+        return f"#{r:02x}{g:02x}{b:02x}"
+    except ValueError:
+        return c1
+
+
+def _contrast_text_color(bg_hex: str) -> str:
+    s = (bg_hex or "").strip().lstrip("#")
+    if len(s) != 6:
+        return "#1c1c1c"
+    try:
+        r, g, b = int(s[0:2], 16) / 255.0, int(s[2:4], 16) / 255.0, int(s[4:6], 16) / 255.0
+        lum = 0.299 * r + 0.587 * g + 0.114 * b
+        return "#ffffff" if lum < 0.58 else "#1f1a16"
+    except ValueError:
+        return "#1c1c1c"
 
 
 def _enable_windows_dpi() -> None:
@@ -117,9 +158,11 @@ def _load_tk_image(path: str, max_w: int, max_h: int):
     """Lädt ein Bild skaliert als Tk-PhotoImage (mit Pillow für alle Formate)."""
     if not path or not os.path.isfile(path):
         return None
-    if HAS_PILLOW:
+    if HAS_PILLOW and _PILImage is not None and _PILImageTk is not None:
         try:
             with _PILImage.open(path) as img:
+                if _PILImageOps is not None:
+                    img = _PILImageOps.exif_transpose(img)
                 img = img.convert("RGBA")
                 img.thumbnail((max_w, max_h), _PILImage.Resampling.LANCZOS)
                 return _PILImageTk.PhotoImage(img)
@@ -137,6 +180,160 @@ def _load_tk_image(path: str, max_w: int, max_h: int):
         except tk.TclError:
             return None
     return None
+
+
+def _load_circular_tk_image(path: str, diameter: int, border_color: str, border_w: int = 2):
+    """Lädt ein Portrait als kreisförmiges Medaillon mit weichem Rand-Ring."""
+    if not path or not os.path.isfile(path):
+        return None
+    d = max(12, int(diameter))
+    bw = max(0, int(border_w))
+    if (
+        HAS_PILLOW
+        and _PILImage is not None
+        and _PILImageOps is not None
+        and _PILImageDraw is not None
+        and _PILImageTk is not None
+    ):
+        try:
+            with _PILImage.open(path) as raw_img:
+                img = _PILImageOps.exif_transpose(raw_img).convert("RGBA")
+                inner_d = max(4, d - 2 * bw)
+                fitted = _PILImageOps.fit(img, (inner_d, inner_d), method=_PILImage.Resampling.LANCZOS)
+                ss = 4
+                mask_hi = _PILImage.new("L", (inner_d * ss, inner_d * ss), 0)
+                _PILImageDraw.Draw(mask_hi).ellipse(
+                    (0, 0, inner_d * ss - 1, inner_d * ss - 1), fill=255
+                )
+                mask = mask_hi.resize((inner_d, inner_d), _PILImage.Resampling.LANCZOS)
+
+                out = _PILImage.new("RGBA", (d, d), (0, 0, 0, 0))
+                if bw > 0 and border_color:
+                    bc = border_color.strip().lstrip("#")
+                    if len(bc) == 6:
+                        rgb = (int(bc[0:2], 16), int(bc[2:4], 16), int(bc[4:6], 16), 255)
+                    else:
+                        rgb = (156, 121, 67, 255)
+                    ring_hi = _PILImage.new("RGBA", (d * ss, d * ss), (0, 0, 0, 0))
+                    _PILImageDraw.Draw(ring_hi).ellipse((0, 0, d * ss - 1, d * ss - 1), fill=rgb)
+                    ring = ring_hi.resize((d, d), _PILImage.Resampling.LANCZOS)
+                    out.paste(ring, (0, 0), ring)
+                out.paste(fitted, (bw, bw), mask)
+                return _PILImageTk.PhotoImage(out)
+        except Exception:
+            pass
+    return _load_tk_image(path, d, d)
+
+
+class _Tooltip:
+    """Leichtgewichtiges, thematisch abgestimmtes Hover-Tooltip für Tk-/ttk-Widgets."""
+
+    def __init__(
+        self,
+        widget: tk.Widget,
+        text: str | object,
+        palette_fn=None,
+        delay_ms: int = 420,
+    ) -> None:
+        self.widget = widget
+        self.text = text
+        self.palette_fn = palette_fn
+        self.delay_ms = delay_ms
+        self._after_id: str | None = None
+        self._win: tk.Toplevel | None = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self.hide, add="+")
+        widget.bind("<ButtonPress>", self.hide, add="+")
+        widget.bind("<Destroy>", self._on_destroy, add="+")
+
+    def _schedule(self, _event=None) -> None:
+        self._cancel()
+        try:
+            if self.widget.winfo_exists():
+                self._after_id = self.widget.after(self.delay_ms, self._show)
+        except tk.TclError:
+            pass
+
+    def _cancel(self) -> None:
+        if self._after_id is not None:
+            try:
+                self.widget.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
+
+    def _on_destroy(self, _event=None) -> None:
+        self._cancel()
+        self._destroy_win()
+
+    def _destroy_win(self) -> None:
+        if self._win is not None:
+            try:
+                if self._win.winfo_exists():
+                    self._win.destroy()
+            except tk.TclError:
+                pass
+            self._win = None
+
+    def hide(self, _event=None) -> None:
+        self._cancel()
+        self._destroy_win()
+
+    def _show(self) -> None:
+        self._after_id = None
+        try:
+            if not self.widget.winfo_exists() or not self.widget.winfo_ismapped():
+                return
+        except tk.TclError:
+            return
+        msg = self.text() if callable(self.text) else str(self.text or "")
+        msg = msg.strip()
+        if not msg:
+            return
+
+        pal = self.palette_fn() if callable(self.palette_fn) else {}
+        bg = str(pal.get("ui_surface_alt", "#f3e7d1"))
+        fg = str(pal.get("ui_text", "#2f241c"))
+        border = str(pal.get("ui_border", "#c9b394"))
+
+        self._destroy_win()
+        try:
+            win = tk.Toplevel(self.widget)
+            win.wm_overrideredirect(True)
+            try:
+                win.wm_attributes("-topmost", True)
+            except tk.TclError:
+                pass
+            win.configure(bg=border)
+            lbl = tk.Label(
+                win,
+                text=msg,
+                bg=bg,
+                fg=fg,
+                font=(UI_FONT, 8),
+                padx=8,
+                pady=4,
+                justify=tk.LEFT,
+                wraplength=280,
+                relief=tk.FLAT,
+                bd=0,
+            )
+            lbl.pack(padx=1, pady=1)
+            win.update_idletasks()
+            rx = self.widget.winfo_rootx() + 6
+            ry = self.widget.winfo_rooty() + self.widget.winfo_height() + 5
+            sw = win.winfo_screenwidth()
+            sh = win.winfo_screenheight()
+            ww = win.winfo_reqwidth()
+            wh = win.winfo_reqheight()
+            if rx + ww > sw - 8:
+                rx = max(8, sw - ww - 8)
+            if ry + wh > sh - 8:
+                ry = max(8, self.widget.winfo_rooty() - wh - 6)
+            win.wm_geometry(f"+{rx}+{ry}")
+            self._win = win
+        except tk.TclError:
+            self._destroy_win()
 
 
 class StammbaumApp(tk.Tk):
@@ -176,10 +373,12 @@ class StammbaumApp(tk.Tk):
         self._pending_pills: list[tuple] = []
         self._pan_start = [0, 0]
         self._drag_moved = False
+        self._hovered_pid: str | None = None
         self._layout: Layout | None = None
         self._origin: tuple[float, float] = (0.0, 0.0)
         self._photo_refs: list = []
         self._editor_photo_ref = None
+        self._inspector_avatar_ref = None
         self._vars: dict[str, tk.StringVar] = {}
         self._given_changed_var: tk.BooleanVar | None = None
         self._surname_diff_var: tk.BooleanVar | None = None
@@ -191,6 +390,15 @@ class StammbaumApp(tk.Tk):
         self._tab_canvases: list[tk.Canvas] = []
         self._active_scroll_canvas: tk.Canvas | None = None
         self._active_tab = 0
+        self._brand_label: ttk.Label | None = None
+        self._stats_pill_label: ttk.Label | None = None
+        self._undo_btn: ttk.Button | None = None
+        self._redo_btn: ttk.Button | None = None
+        self._theme_swatch_canvas: tk.Canvas | None = None
+        self._portrait_avatar_canvas: tk.Canvas | None = None
+        self._portrait_avatar_meta: tuple[str, str] | None = None
+        self._welcome_icon_canvas: tk.Canvas | None = None
+        self._base_status_text: str = i18n.tr("ready")
 
         self._build_menu()
         self._build_ui()
@@ -239,6 +447,15 @@ class StammbaumApp(tk.Tk):
         pressed_bg = _shift_hex(ui_surface_alt, 22 if is_dark else -18)
         accent_hover = _shift_hex(ui_accent, 16 if is_dark else -14)
         accent_pressed = _shift_hex(ui_accent, -16 if is_dark else -26)
+        banner_bg = _blend_hex(ui_surface, ui_surface_alt, 0.55)
+        pill_bg = _blend_hex(ui_surface_alt, ui_accent, 0.22 if is_dark else 0.14)
+        danger_fg = "#ff9c9c" if is_dark else "#a83232"
+        danger_bg = _blend_hex(ui_surface_alt, "#d44d4d", 0.24 if is_dark else 0.13)
+        danger_hover = _blend_hex(ui_surface_alt, "#d44d4d", 0.36 if is_dark else 0.24)
+        danger_border = "#d97878" if is_dark else "#c96a6a"
+        quick_bg = _blend_hex(ui_surface_alt, ui_accent, 0.12 if is_dark else 0.08)
+        quick_hover = _blend_hex(ui_surface_alt, ui_accent, 0.26 if is_dark else 0.18)
+        quick_pressed = _blend_hex(ui_surface_alt, ui_accent, 0.36 if is_dark else 0.28)
         return {
             "is_dark": is_dark,
             "ui_bg": ui_bg,
@@ -254,7 +471,19 @@ class StammbaumApp(tk.Tk):
             "pressed_bg": pressed_bg,
             "accent_hover": accent_hover,
             "accent_pressed": accent_pressed,
+            "banner_bg": banner_bg,
+            "pill_bg": pill_bg,
+            "danger_fg": danger_fg,
+            "danger_bg": danger_bg,
+            "danger_hover": danger_hover,
+            "danger_border": danger_border,
+            "quick_bg": quick_bg,
+            "quick_hover": quick_hover,
+            "quick_pressed": quick_pressed,
         }
+
+    def _current_ui_palette(self) -> dict[str, object]:
+        return self._ui_palette(get_theme(self.theme_name.get()))
 
     def _apply_ui_theme(self, theme: dict) -> None:
         """Wendet die UI-Farbpalette des aktiven Themes auf alle ttk- und Tk-Widgets an."""
@@ -272,6 +501,15 @@ class StammbaumApp(tk.Tk):
         pressed_bg = str(pal["pressed_bg"])
         accent_hover = str(pal["accent_hover"])
         accent_pressed = str(pal["accent_pressed"])
+        banner_bg = str(pal["banner_bg"])
+        pill_bg = str(pal["pill_bg"])
+        danger_fg = str(pal["danger_fg"])
+        danger_bg = str(pal["danger_bg"])
+        danger_hover = str(pal["danger_hover"])
+        danger_border = str(pal["danger_border"])
+        quick_bg = str(pal["quick_bg"])
+        quick_hover = str(pal["quick_hover"])
+        quick_pressed = str(pal["quick_pressed"])
 
         self.configure(bg=ui_bg)
         self.option_add("*TCombobox*Listbox.background", entry_bg)
@@ -293,19 +531,28 @@ class StammbaumApp(tk.Tk):
         # Frames
         style.configure("TFrame", background=ui_bg)
         style.configure("Toolbar.TFrame", background=ui_surface)
+        style.configure("Group.TFrame", background=ui_surface)
+        style.configure("Banner.TFrame", background=banner_bg)
         style.configure("Sidebar.TFrame", background=ui_surface)
         style.configure("Status.TFrame", background=ui_surface_alt)
 
         # Labels
         style.configure("TLabel", background=ui_bg, foreground=ui_text, font=(UI_FONT, 9))
         style.configure("Toolbar.TLabel", background=ui_surface, foreground=ui_muted, font=(UI_FONT, 9))
+        style.configure("GroupLabel.TLabel", background=ui_surface, foreground=ui_muted, font=(UI_FONT, 7, "bold"))
+        style.configure("Banner.TLabel", background=banner_bg, foreground=ui_text, font=(UI_FONT, 9))
+        style.configure("BannerMuted.TLabel", background=banner_bg, foreground=ui_muted, font=(UI_FONT, 8))
+        style.configure("Brand.TLabel", background=banner_bg, foreground=ui_text, font=(UI_SERIF_FONT, 11, "bold"))
+        style.configure("Pill.TLabel", background=pill_bg, foreground=ui_text, padding=(7, 2), font=(UI_FONT, 8, "bold"))
         style.configure("Sidebar.TLabel", background=ui_surface, foreground=ui_text, font=(UI_FONT, 9))
         style.configure("Muted.TLabel", background=ui_surface, foreground=ui_muted, font=(UI_FONT, 8))
-        style.configure("Heading.TLabel", background=ui_surface, foreground=ui_text, font=(UI_FONT, 11, "bold"))
-        style.configure("Section.TLabel", background=ui_surface, foreground=ui_accent, font=(UI_FONT, 9, "bold"))
+        style.configure("Heading.TLabel", background=ui_surface, foreground=ui_text, font=(UI_SERIF_FONT, 11, "bold"))
+        style.configure("Section.TLabel", background=ui_surface, foreground=ui_accent, font=(UI_SERIF_FONT, 9, "bold"))
+        style.configure("WelcomeTitle.TLabel", background=ui_surface, foreground=ui_text, font=(UI_SERIF_FONT, 13, "bold"))
+        style.configure("WelcomeSub.TLabel", background=ui_surface, foreground=ui_muted, font=(UI_FONT, 9))
         style.configure("Status.TLabel", background=ui_surface_alt, foreground=ui_muted, font=(UI_FONT, 8))
 
-        # Buttons (flat modern style with crisp hover)
+        # Buttons (flat cozy style with crisp hover)
         style.configure(
             "TButton",
             background=ui_surface_alt,
@@ -334,7 +581,8 @@ class StammbaumApp(tk.Tk):
             darkcolor=ui_surface,
             relief="flat",
             borderwidth=1,
-            padding=(8, 4),
+            padding=(4, 3),
+            width=0,
             font=(UI_FONT, 9),
         )
         style.map(
@@ -342,6 +590,66 @@ class StammbaumApp(tk.Tk):
             background=[("disabled", ui_surface), ("pressed", pressed_bg), ("active", ui_surface_alt)],
             foreground=[("disabled", ui_muted)],
             bordercolor=[("active", ui_border), ("pressed", ui_accent)],
+        )
+
+        style.configure(
+            "Banner.TButton",
+            background=banner_bg,
+            foreground=ui_text,
+            bordercolor=banner_bg,
+            lightcolor=banner_bg,
+            darkcolor=banner_bg,
+            relief="flat",
+            borderwidth=1,
+            padding=(5, 3),
+            width=0,
+            font=(UI_FONT, 9),
+        )
+        style.map(
+            "Banner.TButton",
+            background=[("disabled", banner_bg), ("pressed", pressed_bg), ("active", ui_surface)],
+            foreground=[("disabled", ui_muted)],
+            bordercolor=[("active", ui_border), ("pressed", ui_accent)],
+        )
+
+        style.configure(
+            "Quick.TButton",
+            background=quick_bg,
+            foreground=ui_text,
+            bordercolor=ui_border,
+            lightcolor=quick_bg,
+            darkcolor=quick_bg,
+            relief="flat",
+            borderwidth=1,
+            padding=(7, 3),
+            width=0,
+            font=(UI_FONT, 8),
+        )
+        style.map(
+            "Quick.TButton",
+            background=[("disabled", banner_bg), ("pressed", quick_pressed), ("active", quick_hover)],
+            foreground=[("disabled", ui_muted)],
+            bordercolor=[("active", ui_accent), ("pressed", ui_accent)],
+        )
+
+        style.configure(
+            "Danger.TButton",
+            background=ui_surface,
+            foreground=danger_fg,
+            bordercolor=ui_surface,
+            lightcolor=ui_surface,
+            darkcolor=ui_surface,
+            relief="flat",
+            borderwidth=1,
+            padding=(4, 3),
+            width=0,
+            font=(UI_FONT, 9),
+        )
+        style.map(
+            "Danger.TButton",
+            background=[("disabled", ui_surface), ("pressed", danger_hover), ("active", danger_bg)],
+            foreground=[("disabled", ui_muted), ("active", danger_fg)],
+            bordercolor=[("active", danger_border), ("pressed", danger_fg)],
         )
 
         style.configure(
@@ -353,7 +661,8 @@ class StammbaumApp(tk.Tk):
             darkcolor=ui_accent,
             relief="flat",
             borderwidth=1,
-            padding=(10, 5),
+            padding=(8, 4),
+            width=0,
             font=(UI_FONT, 9, "bold"),
         )
         style.map(
@@ -373,12 +682,33 @@ class StammbaumApp(tk.Tk):
             darkcolor=ui_surface,
             relief="flat",
             borderwidth=1,
-            padding=(8, 4),
+            padding=(4, 3),
+            width=0,
             font=(UI_FONT, 9),
         )
         style.map(
             "TMenubutton",
             background=[("active", ui_surface_alt), ("pressed", pressed_bg)],
+            bordercolor=[("active", ui_border)],
+        )
+
+        style.configure(
+            "Banner.TMenubutton",
+            background=banner_bg,
+            foreground=ui_text,
+            arrowcolor=ui_text,
+            bordercolor=banner_bg,
+            lightcolor=banner_bg,
+            darkcolor=banner_bg,
+            relief="flat",
+            borderwidth=1,
+            padding=(5, 3),
+            width=0,
+            font=(UI_FONT, 9),
+        )
+        style.map(
+            "Banner.TMenubutton",
+            background=[("active", ui_surface), ("pressed", pressed_bg)],
             bordercolor=[("active", ui_border)],
         )
 
@@ -463,6 +793,36 @@ class StammbaumApp(tk.Tk):
         )
 
         style.configure(
+            "Toolbar.TCheckbutton",
+            background=ui_surface,
+            foreground=ui_text,
+            indicatorcolor=entry_bg,
+            indicatorrelief="flat",
+            font=(UI_FONT, 9),
+        )
+        style.map(
+            "Toolbar.TCheckbutton",
+            background=[("active", ui_surface)],
+            indicatorcolor=[("selected", ui_accent), ("active", hover_bg)],
+            foreground=[("disabled", ui_muted)],
+        )
+
+        style.configure(
+            "Bg.TCheckbutton",
+            background=ui_bg,
+            foreground=ui_text,
+            indicatorcolor=entry_bg,
+            indicatorrelief="flat",
+            font=(UI_FONT, 9),
+        )
+        style.map(
+            "Bg.TCheckbutton",
+            background=[("active", ui_bg)],
+            indicatorcolor=[("selected", ui_accent), ("active", hover_bg)],
+            foreground=[("disabled", ui_muted)],
+        )
+
+        style.configure(
             "TRadiobutton",
             background=ui_bg,
             foreground=ui_text,
@@ -476,7 +836,7 @@ class StammbaumApp(tk.Tk):
             indicatorcolor=[("selected", ui_accent), ("active", hover_bg)],
         )
 
-        # LabelFrame & Separator
+        # LabelFrame & Card.TLabelframe & Separator
         style.configure(
             "TLabelframe",
             background=ui_surface,
@@ -491,6 +851,22 @@ class StammbaumApp(tk.Tk):
             background=ui_surface,
             foreground=ui_accent,
             font=(UI_FONT, 9, "bold"),
+        )
+        style.configure(
+            "Card.TLabelframe",
+            background=ui_surface,
+            bordercolor=ui_border,
+            lightcolor=ui_border,
+            darkcolor=ui_border,
+            relief="solid",
+            borderwidth=1,
+            padding=(8, 6),
+        )
+        style.configure(
+            "Card.TLabelframe.Label",
+            background=ui_surface,
+            foreground=ui_accent,
+            font=(UI_SERIF_FONT, 9, "bold"),
         )
         style.configure("TSeparator", background=ui_border)
 
@@ -511,7 +887,12 @@ class StammbaumApp(tk.Tk):
                 background=[("active", ui_border), ("pressed", ui_accent)],
             )
 
-        # Non-ttk Tk widgets in editor
+        # Non-ttk Tk widgets (Swatch, Inspector Portrait, Welcome Emblem, Editor Text/Listboxes)
+        self._draw_theme_swatch(theme)
+        if self._portrait_avatar_canvas is not None and self._portrait_avatar_canvas.winfo_exists():
+            self._draw_portrait_monogram(theme)
+        if self._welcome_icon_canvas is not None and self._welcome_icon_canvas.winfo_exists():
+            self._draw_welcome_emblem(theme)
         for tc in list(self._tab_canvases):
             if tc.winfo_exists():
                 tc.configure(bg=ui_surface)
@@ -521,6 +902,67 @@ class StammbaumApp(tk.Tk):
             self._style_tk_listbox(self._events_listbox, theme)
         if self._docs_listbox is not None and self._docs_listbox.winfo_exists():
             self._style_tk_listbox(self._docs_listbox, theme)
+
+    def _draw_theme_swatch(self, theme: dict | None = None) -> None:
+        sw = self._theme_swatch_canvas
+        if sw is None or not sw.winfo_exists():
+            return
+        th = theme or get_theme(self.theme_name.get())
+        pal = self._ui_palette(th)
+        sw.delete("all")
+        sw.configure(
+            bg=str(th.get("bg", "#fbf4e6")),
+            highlightbackground=str(pal["ui_border"]),
+            highlightthickness=1,
+        )
+        sw.create_rectangle(0, 0, 18, 5, fill=str(th.get("accent", "#d46b50")), outline="")
+        sw.create_oval(3, 8, 9, 14, fill=str(th.get("male_bar", "#528260")), outline="")
+        sw.create_oval(10, 8, 16, 14, fill=str(th.get("female_bar", "#d46b50")), outline="")
+
+    def _draw_portrait_monogram(self, theme: dict | None = None) -> None:
+        c = self._portrait_avatar_canvas
+        if c is None or not c.winfo_exists() or not self._portrait_avatar_meta:
+            return
+        initials, gender = self._portrait_avatar_meta
+        th = theme or get_theme(self.theme_name.get())
+        pal = self._ui_palette(th)
+        bar_key = {"m": "male_bar", "f": "female_bar"}.get(gender, "diverse_bar")
+        bar_col = str(th.get(bar_key, th["accent"]))
+        bg_card = str(pal["banner_bg"])
+        av_fill = _blend_hex(str(th.get("box_fill", "#fffdf7")), bar_col, 0.16)
+        halo_fill = _blend_hex(bg_card, bar_col, 0.14)
+        c.delete("all")
+        c.configure(bg=bg_card)
+        c.create_oval(2, 2, 46, 46, fill=halo_fill, outline=_blend_hex(bg_card, bar_col, 0.40), width=1.0)
+        c.create_oval(6, 6, 42, 42, fill=av_fill, outline=bar_col, width=2.0)
+        init_col = str(th["text"]) if th.get("is_dark") else bar_col
+        c.create_text(24, 24, text=initials, fill=init_col, font=(UI_SERIF_FONT, 12, "bold"))
+        c.create_oval(36, 7, 42, 13, fill=str(th.get("accent", bar_col)), outline=bg_card, width=1.0)
+
+    def _draw_welcome_emblem(self, theme: dict | None = None) -> None:
+        c = self._welcome_icon_canvas
+        if c is None or not c.winfo_exists():
+            return
+        th = theme or get_theme(self.theme_name.get())
+        pal = self._ui_palette(th)
+        ui_surface = str(pal["ui_surface"])
+        acc = str(th.get("accent", "#d46b50"))
+        leaf = str(th.get("male_bar", "#528260"))
+        blossom = str(th.get("female_bar", acc))
+        trunk = str(th.get("line", "#7a5a42"))
+        soft_halo = _blend_hex(ui_surface, str(th.get("ornament_color", acc)), 0.45)
+        soft_ring = _blend_hex(ui_surface, acc, 0.25)
+        c.delete("all")
+        c.configure(bg=ui_surface)
+        c.create_oval(6, 6, 82, 82, fill=soft_halo, outline=soft_ring, width=1.4, dash=(3, 4))
+        c.create_oval(24, 16, 64, 52, fill=_blend_hex(ui_surface, leaf, 0.30), outline="")
+        c.create_oval(16, 26, 48, 54, fill=_blend_hex(ui_surface, leaf, 0.24), outline="")
+        c.create_oval(40, 24, 72, 54, fill=_blend_hex(ui_surface, leaf, 0.24), outline="")
+        c.create_line(44, 72, 44, 44, 34, 34, smooth=True, fill=trunk, width=3.2)
+        c.create_line(44, 54, 54, 36, smooth=True, fill=trunk, width=2.4)
+        c.create_oval(30, 26, 37, 33, fill=blossom, outline="")
+        c.create_oval(51, 28, 57, 34, fill=acc, outline="")
+        c.create_oval(41, 19, 47, 25, fill=blossom, outline="")
 
     def _style_tk_text(self, widget: tk.Text, theme: dict | None = None) -> None:
         pal = self._ui_palette(theme or get_theme(self.theme_name.get()))
@@ -555,10 +997,32 @@ class StammbaumApp(tk.Tk):
         pal = self._ui_palette(get_theme(self.theme_name.get()))
         dlg.configure(bg=str(pal["ui_bg"]))
 
+    def _brand_title_text(self) -> str:
+        studio = "Familienatelier" if i18n.get_language() == "de" else "Family Studio"
+        return f"🌳 {studio}"
+
+    def _update_stats_pill(self) -> None:
+        if self._stats_pill_label is not None and self._stats_pill_label.winfo_exists():
+            txt = i18n.tr("stats_pill").format(
+                persons=len(self.tree.persons),
+                families=len(self.tree.families),
+            )
+            self._stats_pill_label.configure(text=txt)
+
+    def _update_toolbar_state(self) -> None:
+        if self._undo_btn is not None and self._undo_btn.winfo_exists():
+            self._undo_btn.configure(state="normal" if self._undo_stack else "disabled")
+        if self._redo_btn is not None and self._redo_btn.winfo_exists():
+            self._redo_btn.configure(state="normal" if self._redo_stack else "disabled")
+
     def _update_title(self) -> None:
         name = os.path.basename(self.current_file) if self.current_file else i18n.tr("new")
         mark = " *" if self._dirty else ""
         self.title(f"{i18n.tr('app_title')} {__version__} – {name}{mark}")
+        if self._brand_label is not None and self._brand_label.winfo_exists():
+            self._brand_label.configure(text=self._brand_title_text())
+        self._update_toolbar_state()
+        self._update_stats_pill()
 
     # ---------------------------------------------------------- Undo / Redo
     def _push_undo(self) -> None:
@@ -777,42 +1241,73 @@ class StammbaumApp(tk.Tk):
         return labels, mapping
 
     def _build_ui(self) -> None:
+        if self._anim_after_id is not None:
+            try:
+                self.after_cancel(self._anim_after_id)
+            except Exception:
+                pass
+            self._anim_after_id = None
         for w in self.winfo_children():
             if not isinstance(w, tk.Menu):
                 w.destroy()
         self._tab_canvases = []
         self._deactivate_tab_wheel()
+        self._brand_label = None
+        self._stats_pill_label = None
+        self._undo_btn = None
+        self._redo_btn = None
+        self._theme_swatch_canvas = None
 
-        # Zweizeilige, moderne Werkzeugleiste (passt auch bei 960 px Breite)
+        pal_fn = self._current_ui_palette
+
+        # Zweizeilige, thematische Atelier-Werkzeugleiste
         tb_wrap = ttk.Frame(self, style="Toolbar.TFrame")
         tb_wrap.pack(side=tk.TOP, fill=tk.X)
 
-        tb1 = ttk.Frame(tb_wrap, style="Toolbar.TFrame")
-        tb1.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(6, 3))
-        tb2 = ttk.Frame(tb_wrap, style="Toolbar.TFrame")
-        tb2.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(0, 6))
+        # Zeile 1: Warmes Atelier-Banner (Marke + Live-Statistik + Datei + Werkzeuge + Export)
+        tb1 = ttk.Frame(tb_wrap, style="Banner.TFrame")
+        tb1.pack(side=tk.TOP, fill=tk.X)
+        tb1_inner = ttk.Frame(tb1, style="Banner.TFrame")
+        tb1_inner.pack(fill=tk.X, padx=10, pady=(6, 5))
 
-        def btn(parent, key: str, cmd, style: str = "Toolbar.TButton") -> ttk.Button:
-            b = ttk.Button(parent, text=i18n.tr(key), command=cmd, style=style)
-            b.pack(side=tk.LEFT, padx=2)
+        self._brand_label = ttk.Label(
+            tb1_inner, text=self._brand_title_text(), style="Brand.TLabel"
+        )
+        self._brand_label.pack(side=tk.LEFT, padx=(0, 6))
+
+        self._stats_pill_label = ttk.Label(tb1_inner, text="", style="Pill.TLabel")
+        self._stats_pill_label.pack(side=tk.LEFT, padx=(0, 4))
+        self._update_stats_pill()
+
+        ttk.Separator(tb1_inner, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=4, pady=2)
+
+        def b1_btn(
+            text: str, cmd, tip_key: str | None = None, style: str = "Banner.TButton", width: int | None = None
+        ) -> ttk.Button:
+            kw: dict = {"text": text, "command": cmd, "style": style}
+            if width is not None:
+                kw["width"] = width
+            b = ttk.Button(tb1_inner, **kw)
+            b.pack(side=tk.LEFT, padx=1)
+            if tip_key:
+                _Tooltip(b, lambda k=tip_key: i18n.tr(k), palette_fn=pal_fn)
             return b
 
-        # Zeile 1: Datei + Personen + Drucken + KI
-        btn(tb1, "new", self.new_tree)
-        btn(tb1, "open", self.open_file)
-        btn(tb1, "save", self.save_file)
-        ttk.Separator(tb1, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6, pady=2)
-        btn(tb1, "add_person", self.add_person)
-        btn(tb1, "add_partner", self.add_partner)
-        btn(tb1, "add_child", self.add_child)
-        btn(tb1, "add_parent", self.add_parent)
-        btn(tb1, "delete", self.delete_selected)
-        ttk.Separator(tb1, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6, pady=2)
-        btn(tb1, "search", self.open_search)
-        btn(tb1, "calendar_btn", self.open_calendar)
-        btn(tb1, "print_export", self.export_dialog, style="Accent.TButton")
+        b1_btn(i18n.tr("new"), self.new_tree, "tip_new")
+        b1_btn(i18n.tr("open"), self.open_file, "tip_open")
+        b1_btn(i18n.tr("save"), self.save_file, "tip_save")
+        self._undo_btn = b1_btn("↶", self.undo, "tip_undo", width=2)
+        self._redo_btn = b1_btn("↷", self.redo, "tip_redo", width=2)
 
-        ai_mb = ttk.Menubutton(tb1, text=i18n.tr("ai_btn"))
+        ttk.Separator(tb1_inner, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=4, pady=2)
+
+        search_lbl = "🔍 Suche" if i18n.get_language() == "de" else "🔍 Search"
+        b1_btn(search_lbl, self.open_search, "tip_search")
+        b1_btn(i18n.tr("calendar_btn"), self.open_calendar, "tip_calendar")
+        b1_btn(i18n.tr("family_book_btn"), self.open_chronicle_export_dialog, "tip_family_book")
+        b1_btn(i18n.tr("print_export"), self.export_dialog, "tip_print_export", style="Accent.TButton")
+
+        ai_mb = ttk.Menubutton(tb1_inner, text=i18n.tr("ai_btn"), style="Banner.TMenubutton")
         ai_tb_menu = tk.Menu(ai_mb, tearoff=0)
         ai_tb_menu.add_command(label=i18n.tr("ai_design"), command=self.open_ai_design_dialog)
         ai_tb_menu.add_command(label=i18n.tr("ai_quick_entry"), command=self.open_ai_quick_entry)
@@ -821,60 +1316,105 @@ class StammbaumApp(tk.Tk):
         ai_tb_menu.add_separator()
         ai_tb_menu.add_command(label=i18n.tr("ai_settings"), command=self.open_ai_settings)
         ai_mb.configure(menu=ai_tb_menu)
-        ai_mb.pack(side=tk.LEFT, padx=2)
+        ai_mb.pack(side=tk.LEFT, padx=(2, 0))
 
-        # Zeile 2: Design + KI-Design + Hintergrund + Layout + Ansicht + Zoom
-        ttk.Label(tb2, text=i18n.tr("design"), style="Toolbar.TLabel").pack(side=tk.LEFT, padx=(2, 4))
-        theme_box = ttk.Combobox(
-            tb2, textvariable=self.theme_name, values=list(THEMES), state="readonly", width=14
+        ttk.Separator(tb_wrap, orient=tk.HORIZONTAL).pack(side=tk.TOP, fill=tk.X)
+
+        # Zeile 2: Klar gruppiertes Aktions- & Stil-Band
+        tb2 = ttk.Frame(tb_wrap, style="Toolbar.TFrame")
+        tb2.pack(side=tk.TOP, fill=tk.X, padx=6, pady=(4, 5))
+
+        def make_group(caption_key: str) -> ttk.Frame:
+            grp = ttk.Frame(tb2, style="Group.TFrame")
+            grp.pack(side=tk.LEFT, padx=(0, 1))
+            ttk.Label(grp, text=i18n.tr(caption_key).upper(), style="GroupLabel.TLabel").pack(
+                anchor=tk.W, padx=3, pady=(0, 1)
+            )
+            row = ttk.Frame(grp, style="Group.TFrame")
+            row.pack(anchor=tk.W)
+            return row
+
+        def g_btn(
+            parent, text: str, cmd, tip_key: str | None = None, style: str = "Toolbar.TButton", width: int | None = None
+        ) -> ttk.Button:
+            kw: dict = {"text": text, "command": cmd, "style": style}
+            if width is not None:
+                kw["width"] = width
+            b = ttk.Button(parent, **kw)
+            b.pack(side=tk.LEFT, padx=1)
+            if tip_key:
+                _Tooltip(b, lambda k=tip_key: i18n.tr(k), palette_fn=pal_fn)
+            return b
+
+        # Gruppe 1: Familie
+        g_fam = make_group("group_family")
+        g_btn(g_fam, i18n.tr("add_person"), self.add_person, "tip_add_person")
+        g_btn(g_fam, i18n.tr("add_partner"), self.add_partner, "tip_add_partner")
+        g_btn(g_fam, i18n.tr("add_child"), self.add_child, "tip_add_child")
+        g_btn(g_fam, i18n.tr("add_parent"), self.add_parent, "tip_add_parent")
+        twin_short = "⋀ Zwilling" if i18n.get_language() == "de" else "⋀ Twin"
+        g_btn(g_fam, twin_short, self.add_twin, "tip_add_twin")
+        g_btn(g_fam, "🗑", self.delete_selected, "tip_delete", style="Danger.TButton", width=0)
+
+        ttk.Separator(tb2, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=4, pady=3)
+
+        # Gruppe 2: Stil & Ansicht (inkl. Live-Farbvorschau & konsolidiertem Hintergrund-Menü)
+        g_style = make_group("group_style")
+        self._theme_swatch_canvas = tk.Canvas(
+            g_style, width=18, height=18, highlightthickness=1, bd=0
         )
-        theme_box.pack(side=tk.LEFT, padx=2)
+        self._theme_swatch_canvas.pack(side=tk.LEFT, padx=(1, 2), pady=2)
+        self._draw_theme_swatch(get_theme(self.theme_name.get()))
+
+        theme_box = ttk.Combobox(
+            g_style, textvariable=self.theme_name, values=list(THEMES), state="readonly", width=9
+        )
+        theme_box.pack(side=tk.LEFT, padx=1)
         theme_box.bind("<<ComboboxSelected>>", lambda _e: self.apply_design())
         self._theme_box = theme_box
-        btn(tb2, "ai_design_btn", self.open_ai_design_dialog)
-        btn(tb2, "bg_color", self.choose_bg_color)
-        btn(tb2, "bg_image", self.choose_bg_image)
-        btn(tb2, "bg_reset", self.reset_bg)
 
-        ttk.Separator(tb2, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=5, pady=2)
-        ttk.Label(tb2, text=i18n.tr("layout_label"), style="Toolbar.TLabel").pack(side=tk.LEFT, padx=(2, 4))
+        g_btn(g_style, i18n.tr("ai_design_btn"), self.open_ai_design_dialog, "tip_ai_design")
+
+        bg_mb = ttk.Menubutton(g_style, text=i18n.tr("bg_menu_btn"))
+        bg_menu = tk.Menu(bg_mb, tearoff=0)
+        bg_menu.add_command(label=i18n.tr("bg_color"), command=self.choose_bg_color)
+        bg_menu.add_command(label=i18n.tr("bg_image"), command=self.choose_bg_image)
+        bg_menu.add_separator()
+        bg_menu.add_command(label=i18n.tr("bg_reset"), command=self.reset_bg)
+        bg_mb.configure(menu=bg_menu)
+        bg_mb.pack(side=tk.LEFT, padx=1)
+
         layout_labels = [self._layout_label(k) for k in LAYOUT_KEYS]
         self.layout_style_var.set(self._layout_label(self.layout_style_key))
         layout_box = ttk.Combobox(
-            tb2, textvariable=self.layout_style_var, state="readonly", width=22, values=layout_labels
+            g_style, textvariable=self.layout_style_var, state="readonly", width=10, values=layout_labels
         )
-        layout_box.pack(side=tk.LEFT, padx=2)
+        layout_box.pack(side=tk.LEFT, padx=1)
         layout_box.bind("<<ComboboxSelected>>", self._on_layout_style_changed)
         self._layout_box = layout_box
 
-        ttk.Separator(tb2, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=5, pady=2)
-        ttk.Label(tb2, text=i18n.tr("view_label"), style="Toolbar.TLabel").pack(side=tk.LEFT, padx=(2, 4))
         view_labels = [self._view_label(k) for k in VIEW_KEYS]
         self.view_mode_var.set(self._view_label(self.view_mode_key))
         view_box = ttk.Combobox(
-            tb2, textvariable=self.view_mode_var, state="readonly", width=19, values=view_labels
+            g_style, textvariable=self.view_mode_var, state="readonly", width=9, values=view_labels
         )
-        view_box.pack(side=tk.LEFT, padx=2)
+        view_box.pack(side=tk.LEFT, padx=1)
         view_box.bind("<<ComboboxSelected>>", self._on_view_mode_changed)
 
-        ttk.Separator(tb2, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=5, pady=2)
-        ttk.Button(
-            tb2, text="−", width=3, style="Toolbar.TButton", command=lambda: self.zoom_step(1 / 1.15)
-        ).pack(side=tk.LEFT, padx=1)
-        ttk.Button(
-            tb2, text="+", width=3, style="Toolbar.TButton", command=lambda: self.zoom_step(1.15)
-        ).pack(side=tk.LEFT, padx=1)
-        ttk.Button(
-            tb2, text="100%", width=5, style="Toolbar.TButton", command=self.zoom_reset
-        ).pack(side=tk.LEFT, padx=1)
-        ttk.Button(
-            tb2, text=i18n.tr("zoom_fit"), style="Toolbar.TButton", command=self.zoom_fit
-        ).pack(side=tk.LEFT, padx=2)
+        ttk.Separator(tb2, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=4, pady=3)
 
-        ttk.Separator(tb2, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=5, pady=2)
+        # Gruppe 3: Zoom & Animationen
+        g_zoom = make_group("group_zoom")
+        g_btn(g_zoom, "−", lambda: self.zoom_step(1 / 1.15), width=0)
+        g_btn(g_zoom, "100%", self.zoom_reset, width=0)
+        g_btn(g_zoom, "+", lambda: self.zoom_step(1.15), width=0)
+        g_btn(g_zoom, f"⊡ {i18n.tr('zoom_fit')}", self.zoom_fit, "tip_zoom_fit")
         ttk.Checkbutton(
-            tb2, text=i18n.tr("animations_toggle"), variable=self.animations_var
-        ).pack(side=tk.LEFT, padx=2)
+            g_zoom,
+            text=i18n.tr("animations_toggle"),
+            variable=self.animations_var,
+            style="Toolbar.TCheckbutton",
+        ).pack(side=tk.LEFT, padx=(2, 0))
 
         ttk.Separator(self, orient=tk.HORIZONTAL).pack(side=tk.TOP, fill=tk.X)
 
@@ -895,12 +1435,12 @@ class StammbaumApp(tk.Tk):
         ybar.grid(row=0, column=1, sticky="ns")
         xbar.grid(row=1, column=0, sticky="ew")
 
-        self.legend_canvas = tk.Canvas(canvas_wrap, height=30, highlightthickness=0)
+        self.legend_canvas = tk.Canvas(canvas_wrap, height=36, highlightthickness=0)
         self.legend_canvas.grid(row=2, column=0, columnspan=2, sticky="ew")
 
         ttk.Separator(main, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y)
 
-        self.editor = ttk.Frame(main, width=385, style="Sidebar.TFrame")
+        self.editor = ttk.Frame(main, width=390, style="Sidebar.TFrame")
         self.editor.pack(side=tk.RIGHT, fill=tk.Y)
         self.editor.pack_propagate(False)
         self._build_editor()
@@ -909,12 +1449,14 @@ class StammbaumApp(tk.Tk):
         status_bar = ttk.Frame(self, style="Status.TFrame")
         status_bar.pack(side=tk.BOTTOM, fill=tk.X)
         ttk.Separator(status_bar, orient=tk.HORIZONTAL).pack(side=tk.TOP, fill=tk.X)
+        self._base_status_text = i18n.tr("ready")
         self.status = ttk.Label(
-            status_bar, text=i18n.tr("ready"), anchor=tk.W, padding=(10, 4), style="Status.TLabel"
+            status_bar, text=self._base_status_text, anchor=tk.W, padding=(10, 4), style="Status.TLabel"
         )
         self.status.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self.zoom_label = ttk.Label(status_bar, text="100 %", padding=(10, 4), style="Status.TLabel")
         self.zoom_label.pack(side=tk.RIGHT)
+        self._update_toolbar_state()
 
     def _on_view_mode_changed(self, _event=None) -> None:
         self.view_mode_key = self._view_key_from_label(self.view_mode_var.get())
@@ -943,24 +1485,156 @@ class StammbaumApp(tk.Tk):
         self._events_listbox = None
         self._docs_listbox = None
         self._given_entry = None
+        self._inspector_avatar_ref = None
+        self._portrait_avatar_canvas = None
+        self._portrait_avatar_meta = None
+        self._welcome_icon_canvas = None
 
         theme = get_theme(self.theme_name.get())
+        pal = self._ui_palette(theme)
+        pal_fn = self._current_ui_palette
         p = self.tree.get_person(self.selected_id) if self.selected_id else None
-        header = ttk.Frame(self.editor, padding=(12, 10, 12, 6), style="Sidebar.TFrame")
-        header.pack(side=tk.TOP, fill=tk.X)
-        ttk.Label(header, text=i18n.tr("edit_person"), style="Heading.TLabel").pack(anchor=tk.W)
-        if p is not None:
-            ttk.Label(header, text=p.full_name(), style="Muted.TLabel").pack(anchor=tk.W, pady=(2, 0))
 
         if p is None:
+            welcome = ttk.Frame(self.editor, padding=(18, 24, 18, 18), style="Sidebar.TFrame")
+            welcome.pack(fill=tk.BOTH, expand=True)
+
+            self._welcome_icon_canvas = tk.Canvas(
+                welcome, width=88, height=88, highlightthickness=0, bd=0, bg=str(pal["ui_surface"])
+            )
+            self._welcome_icon_canvas.pack(pady=(6, 10))
+            self._draw_welcome_emblem(theme)
+
             ttk.Label(
-                self.editor,
-                text=i18n.tr("click_hint"),
+                welcome,
+                text="🌳 " + i18n.tr("welcome_title"),
+                style="WelcomeTitle.TLabel",
                 wraplength=340,
-                padding=14,
+                justify=tk.CENTER,
+            ).pack(pady=(0, 6))
+            ttk.Label(
+                welcome,
+                text=i18n.tr("welcome_subtitle"),
+                style="WelcomeSub.TLabel",
+                wraplength=330,
+                justify=tk.CENTER,
+            ).pack(pady=(0, 18))
+
+            starter_btns = ttk.Frame(welcome, style="Sidebar.TFrame")
+            starter_btns.pack(fill=tk.X, padx=10)
+            ttk.Button(
+                starter_btns,
+                text=i18n.tr("welcome_example"),
+                command=self.load_example_tree,
+                style="Accent.TButton",
+            ).pack(fill=tk.X, pady=(0, 8))
+            ttk.Button(
+                starter_btns,
+                text=i18n.tr("welcome_first_person"),
+                command=self.add_person,
+            ).pack(fill=tk.X, pady=(0, 8))
+            ttk.Button(
+                starter_btns,
+                text=i18n.tr("welcome_open"),
+                command=self.open_file,
+            ).pack(fill=tk.X)
+
+            ttk.Separator(welcome, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=(20, 12))
+            ttk.Label(
+                welcome,
+                text=i18n.tr("click_hint"),
+                wraplength=320,
+                justify=tk.CENTER,
                 style="Muted.TLabel",
-            ).pack(pady=12)
+            ).pack()
             return
+
+        # Oberer Personen-Steckbrief mit Portrait-Medaillon & Schnellaktionen
+        header_card = ttk.Frame(self.editor, padding=(12, 10, 12, 8), style="Banner.TFrame")
+        header_card.pack(side=tk.TOP, fill=tk.X)
+
+        top_row = ttk.Frame(header_card, style="Banner.TFrame")
+        top_row.pack(fill=tk.X)
+
+        bar_key = {"m": "male_bar", "f": "female_bar"}.get(p.gender, "diverse_bar")
+        bar_col = str(theme.get(bar_key, theme["accent"]))
+        avatar_img = (
+            _load_circular_tk_image(p.photo, 48, border_color=bar_col, border_w=2)
+            if p.photo
+            else None
+        )
+        if avatar_img is not None:
+            self._inspector_avatar_ref = avatar_img
+            ttk.Label(top_row, image=avatar_img, style="Banner.TLabel").pack(
+                side=tk.LEFT, padx=(0, 10), anchor=tk.N
+            )
+        else:
+            self._portrait_avatar_meta = (self._person_initials(p), p.gender)
+            self._portrait_avatar_canvas = tk.Canvas(
+                top_row, width=48, height=48, highlightthickness=0, bd=0, bg=str(pal["banner_bg"])
+            )
+            self._portrait_avatar_canvas.pack(side=tk.LEFT, padx=(0, 10), anchor=tk.N)
+            self._draw_portrait_monogram(theme)
+
+        info_col = ttk.Frame(top_row, style="Banner.TFrame")
+        info_col.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ttk.Label(
+            info_col,
+            text=p.full_name(),
+            style="Brand.TLabel",
+            wraplength=280,
+        ).pack(anchor=tk.W)
+
+        name_changes = p.display_name_changes()
+        if name_changes:
+            ttk.Label(
+                info_col,
+                text=name_changes,
+                style="BannerMuted.TLabel",
+                font=(UI_SERIF_FONT, 8, "italic"),
+                wraplength=280,
+            ).pack(anchor=tk.W, pady=(1, 0))
+
+        ttk.Label(
+            info_col,
+            text=p.life_span(),
+            style="BannerMuted.TLabel",
+        ).pack(anchor=tk.W, pady=(1, 4))
+
+        pills_row = ttk.Frame(info_col, style="Banner.TFrame")
+        pills_row.pack(anchor=tk.W)
+        n_children = len(self.tree.children(p.id))
+        n_events = len(p.events)
+        ttk.Label(
+            pills_row,
+            text=i18n.tr("person_children_count").format(n=n_children),
+            style="Pill.TLabel",
+        ).pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Label(
+            pills_row,
+            text=i18n.tr("person_events_count").format(n=n_events),
+            style="Pill.TLabel",
+        ).pack(side=tk.LEFT)
+
+        # Inline-Schnellaktionen direkt unter dem Steckbrief
+        qa_row = ttk.Frame(header_card, style="Banner.TFrame")
+        qa_row.pack(fill=tk.X, pady=(8, 0))
+        ttk.Button(
+            qa_row, text=i18n.tr("add_partner"), command=self.add_partner, style="Quick.TButton"
+        ).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(
+            qa_row, text=i18n.tr("add_child"), command=self.add_child, style="Quick.TButton"
+        ).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(
+            qa_row, text=i18n.tr("add_parent"), command=self.add_parent, style="Quick.TButton"
+        ).pack(side=tk.LEFT, padx=(0, 4))
+        del_qa = ttk.Button(
+            qa_row, text="🗑", width=3, command=self.delete_selected, style="Danger.TButton"
+        )
+        del_qa.pack(side=tk.RIGHT)
+        _Tooltip(del_qa, lambda: i18n.tr("tip_delete"), palette_fn=pal_fn)
+
+        ttk.Separator(self.editor, orient=tk.HORIZONTAL).pack(side=tk.TOP, fill=tk.X)
 
         # Feste untere Aktionsleiste (immer sichtbar!)
         footer = ttk.Frame(self.editor, padding=(12, 8), style="Sidebar.TFrame")
@@ -982,30 +1656,33 @@ class StammbaumApp(tk.Tk):
         tab_family = self._make_scrollable_tab(nb, i18n.tr("tab_family"))
         tab_media = self._make_scrollable_tab(nb, i18n.tr("tab_media"))
 
-        # --- Tab 1: Person ---
+        # --- Tab 1: Person (sauber gruppiert in Card-Sektionen) ---
         def add_field(parent, label_key: str, key: str, value: str, row_idx: int) -> ttk.Entry:
             ttk.Label(parent, text=i18n.tr(label_key), style="Sidebar.TLabel").grid(
-                row=row_idx, column=0, sticky="w", padx=8, pady=(6, 0)
+                row=row_idx, column=0, sticky="w", padx=4, pady=(5, 0)
             )
             var = tk.StringVar(value=value)
             ent = ttk.Entry(parent, textvariable=var)
-            ent.grid(row=row_idx + 1, column=0, sticky="ew", padx=8, pady=(2, 2))
+            ent.grid(row=row_idx + 1, column=0, sticky="ew", padx=4, pady=(2, 2))
             ent.bind("<Return>", lambda _e: self.apply_editor_and_commit())
             self._vars[key] = var
             return ent
 
-        tab_person.columnconfigure(0, weight=1)
-        # 1. Rufname / Vorname
-        self._given_entry = add_field(tab_person, "given_names", "given_names", p.given_names, 0)
-        # 2. Weitere Vornamen
-        add_field(tab_person, "middle_names", "middle_names", getattr(p, "middle_names", ""), 2)
+        # Sektion 1: Name & Persönlichkeit
+        sec_id = ttk.LabelFrame(
+            tab_person, text=i18n.tr("section_identity"), style="Card.TLabelframe"
+        )
+        sec_id.pack(fill=tk.X, padx=6, pady=(6, 6))
+        sec_id.columnconfigure(0, weight=1)
 
-        # 3. Checkbox: Vorname wurde geändert -> dynamisches Feld Geburtsvorname
+        self._given_entry = add_field(sec_id, "given_names", "given_names", p.given_names, 0)
+        add_field(sec_id, "middle_names", "middle_names", getattr(p, "middle_names", ""), 2)
+
         init_birth_given = getattr(p, "birth_given_names", "").strip()
         self._given_changed_var = tk.BooleanVar(value=bool(init_birth_given))
         self._vars["birth_given_names"] = tk.StringVar(value=init_birth_given)
 
-        birth_given_box = ttk.Frame(tab_person, style="Sidebar.TFrame")
+        birth_given_box = ttk.Frame(sec_id, style="Sidebar.TFrame")
         birth_given_box.columnconfigure(0, weight=1)
         ttk.Label(birth_given_box, text=i18n.tr("birth_given_names"), style="Muted.TLabel").grid(
             row=0, column=0, sticky="w", pady=(2, 0)
@@ -1016,20 +1693,19 @@ class StammbaumApp(tk.Tk):
 
         def toggle_birth_given() -> None:
             if self._given_changed_var and self._given_changed_var.get():
-                birth_given_box.grid(row=5, column=0, sticky="ew", padx=(18, 8), pady=(0, 4))
+                birth_given_box.grid(row=5, column=0, sticky="ew", padx=(14, 4), pady=(0, 4))
                 self._scroll_tab_to_widget(birth_given_box)
             else:
                 birth_given_box.grid_remove()
 
         ttk.Checkbutton(
-            tab_person,
+            sec_id,
             text=i18n.tr("given_name_changed"),
             variable=self._given_changed_var,
             command=toggle_birth_given,
-        ).grid(row=4, column=0, sticky="w", padx=8, pady=(4, 2))
+        ).grid(row=4, column=0, sticky="w", padx=4, pady=(4, 2))
         toggle_birth_given()
 
-        # 4. Geburtsname (Standard-Nachname) + Legacy-Kompatibilität
         if not p.birth_name.strip() and p.surname.strip():
             init_birth_name = p.surname.strip()
             init_surname_diff = False
@@ -1042,13 +1718,12 @@ class StammbaumApp(tk.Tk):
             )
             init_current_surname = p.surname.strip() if init_surname_diff else ""
 
-        add_field(tab_person, "birth_name", "birth_name", init_birth_name, 6)
+        add_field(sec_id, "birth_name", "birth_name", init_birth_name, 6)
 
-        # 5. Checkbox: Aktueller Familienname abweichend -> dynamisches Feld Aktueller Familienname
         self._surname_diff_var = tk.BooleanVar(value=init_surname_diff)
         self._vars["surname"] = tk.StringVar(value=init_current_surname)
 
-        surname_box = ttk.Frame(tab_person, style="Sidebar.TFrame")
+        surname_box = ttk.Frame(sec_id, style="Sidebar.TFrame")
         surname_box.columnconfigure(0, weight=1)
         ttk.Label(surname_box, text=i18n.tr("surname"), style="Muted.TLabel").grid(
             row=0, column=0, sticky="w", pady=(2, 0)
@@ -1059,22 +1734,21 @@ class StammbaumApp(tk.Tk):
 
         def toggle_surname_diff() -> None:
             if self._surname_diff_var and self._surname_diff_var.get():
-                surname_box.grid(row=9, column=0, sticky="ew", padx=(18, 8), pady=(0, 4))
+                surname_box.grid(row=9, column=0, sticky="ew", padx=(14, 4), pady=(0, 4))
                 self._scroll_tab_to_widget(surname_box)
             else:
                 surname_box.grid_remove()
 
         ttk.Checkbutton(
-            tab_person,
+            sec_id,
             text=i18n.tr("surname_changed"),
             variable=self._surname_diff_var,
             command=toggle_surname_diff,
-        ).grid(row=8, column=0, sticky="w", padx=8, pady=(4, 2))
+        ).grid(row=8, column=0, sticky="w", padx=4, pady=(4, 2))
         toggle_surname_diff()
 
-        # Titel + Spitzname nebeneinander
-        pair1 = ttk.Frame(tab_person, style="Sidebar.TFrame")
-        pair1.grid(row=10, column=0, sticky="ew", padx=8, pady=(6, 2))
+        pair1 = ttk.Frame(sec_id, style="Sidebar.TFrame")
+        pair1.grid(row=10, column=0, sticky="ew", padx=4, pady=(6, 2))
         pair1.columnconfigure(0, weight=1)
         pair1.columnconfigure(1, weight=2)
         ttk.Label(pair1, text=i18n.tr("title"), style="Sidebar.TLabel").grid(row=0, column=0, sticky="w")
@@ -1084,48 +1758,67 @@ class StammbaumApp(tk.Tk):
         ttk.Entry(pair1, textvariable=self._vars["title"]).grid(row=1, column=0, sticky="ew", pady=(2, 0))
         ttk.Entry(pair1, textvariable=self._vars["nickname"]).grid(row=1, column=1, sticky="ew", padx=(6, 0), pady=(2, 0))
 
-        # Geschlecht (lokalisiert)
-        ttk.Label(tab_person, text=i18n.tr("gender"), style="Sidebar.TLabel").grid(
-            row=11, column=0, sticky="w", padx=8, pady=(6, 0)
+        ttk.Label(sec_id, text=i18n.tr("gender"), style="Sidebar.TLabel").grid(
+            row=11, column=0, sticky="w", padx=4, pady=(6, 0)
         )
         self._vars["gender"] = tk.StringVar(value=self._gender_label(p.gender))
         ttk.Combobox(
-            tab_person,
+            sec_id,
             textvariable=self._vars["gender"],
             state="readonly",
             values=[self._gender_label(k) for k in GENDER_KEYS],
-        ).grid(row=12, column=0, sticky="ew", padx=8, pady=(2, 2))
+        ).grid(row=12, column=0, sticky="ew", padx=4, pady=(2, 4))
 
-        # Geburt: Datum + Ort
-        pair_b = ttk.Frame(tab_person, style="Sidebar.TFrame")
-        pair_b.grid(row=13, column=0, sticky="ew", padx=8, pady=(6, 2))
+        # Sektion 2: Lebensdaten (mit dezentem Datumsformat-Hinweis)
+        sec_life = ttk.LabelFrame(
+            tab_person, text=i18n.tr("section_life"), style="Card.TLabelframe"
+        )
+        sec_life.pack(fill=tk.X, padx=6, pady=(0, 6))
+        sec_life.columnconfigure(0, weight=1)
+
+        ttk.Label(sec_life, text=i18n.tr("date_hint"), style="Muted.TLabel").grid(
+            row=0, column=0, sticky="e", padx=4, pady=(0, 2)
+        )
+
+        pair_b = ttk.Frame(sec_life, style="Sidebar.TFrame")
+        pair_b.grid(row=1, column=0, sticky="ew", padx=4, pady=(2, 2))
         pair_b.columnconfigure(0, weight=1)
         pair_b.columnconfigure(1, weight=1)
         ttk.Label(pair_b, text=i18n.tr("birth_date"), style="Sidebar.TLabel").grid(row=0, column=0, sticky="w")
         ttk.Label(pair_b, text=i18n.tr("birth_place"), style="Sidebar.TLabel").grid(row=0, column=1, sticky="w", padx=(6, 0))
         self._vars["birth_date"] = tk.StringVar(value=p.birth_date)
         self._vars["birth_place"] = tk.StringVar(value=p.birth_place)
-        ttk.Entry(pair_b, textvariable=self._vars["birth_date"]).grid(row=1, column=0, sticky="ew", pady=(2, 0))
-        ttk.Entry(pair_b, textvariable=self._vars["birth_place"]).grid(row=1, column=1, sticky="ew", padx=(6, 0), pady=(2, 0))
+        bd_ent = ttk.Entry(pair_b, textvariable=self._vars["birth_date"])
+        bd_ent.grid(row=1, column=0, sticky="ew", pady=(2, 0))
+        bd_ent.bind("<Return>", lambda _e: self.apply_editor_and_commit())
+        bp_ent = ttk.Entry(pair_b, textvariable=self._vars["birth_place"])
+        bp_ent.grid(row=1, column=1, sticky="ew", padx=(6, 0), pady=(2, 0))
+        bp_ent.bind("<Return>", lambda _e: self.apply_editor_and_commit())
 
-        # Tod: Datum + Ort
-        pair_d = ttk.Frame(tab_person, style="Sidebar.TFrame")
-        pair_d.grid(row=14, column=0, sticky="ew", padx=8, pady=(6, 2))
+        pair_d = ttk.Frame(sec_life, style="Sidebar.TFrame")
+        pair_d.grid(row=2, column=0, sticky="ew", padx=4, pady=(6, 4))
         pair_d.columnconfigure(0, weight=1)
         pair_d.columnconfigure(1, weight=1)
         ttk.Label(pair_d, text=i18n.tr("death_date"), style="Sidebar.TLabel").grid(row=0, column=0, sticky="w")
         ttk.Label(pair_d, text=i18n.tr("death_place"), style="Sidebar.TLabel").grid(row=0, column=1, sticky="w", padx=(6, 0))
         self._vars["death_date"] = tk.StringVar(value=p.death_date)
         self._vars["death_place"] = tk.StringVar(value=p.death_place)
-        ttk.Entry(pair_d, textvariable=self._vars["death_date"]).grid(row=1, column=0, sticky="ew", pady=(2, 0))
-        ttk.Entry(pair_d, textvariable=self._vars["death_place"]).grid(row=1, column=1, sticky="ew", padx=(6, 0), pady=(2, 0))
+        dd_ent = ttk.Entry(pair_d, textvariable=self._vars["death_date"])
+        dd_ent.grid(row=1, column=0, sticky="ew", pady=(2, 0))
+        dd_ent.bind("<Return>", lambda _e: self.apply_editor_and_commit())
+        dp_ent = ttk.Entry(pair_d, textvariable=self._vars["death_place"])
+        dp_ent.grid(row=1, column=1, sticky="ew", padx=(6, 0), pady=(2, 0))
+        dp_ent.bind("<Return>", lambda _e: self.apply_editor_and_commit())
 
-        # Notizen (korrektes tk.Text ohne textvariable!)
-        ttk.Label(tab_person, text=i18n.tr("notes"), style="Sidebar.TLabel").grid(
-            row=15, column=0, sticky="w", padx=8, pady=(8, 0)
+        # Sektion 3: Biografie & Notizen (korrektes tk.Text ohne textvariable!)
+        sec_notes = ttk.LabelFrame(
+            tab_person, text=i18n.tr("section_notes"), style="Card.TLabelframe"
         )
-        notes_frame = ttk.Frame(tab_person, style="Sidebar.TFrame")
-        notes_frame.grid(row=16, column=0, sticky="ew", padx=8, pady=(2, 10))
+        sec_notes.pack(fill=tk.X, padx=6, pady=(0, 10))
+        sec_notes.columnconfigure(0, weight=1)
+
+        notes_frame = ttk.Frame(sec_notes, style="Sidebar.TFrame")
+        notes_frame.grid(row=0, column=0, sticky="ew", padx=4, pady=(2, 4))
         notes_frame.columnconfigure(0, weight=1)
         self._notes_text = tk.Text(notes_frame, height=5, wrap=tk.WORD, font=(UI_FONT, 9))
         self._notes_text.insert("1.0", p.notes)
@@ -1211,7 +1904,7 @@ class StammbaumApp(tk.Tk):
                 ]
                 partner_name = " & ".join(others) if others else i18n.tr("single_parent_label")
                 title_txt = i18n.tr("partnership_numbered").format(n=idx, name=partner_name)
-                box = ttk.LabelFrame(tab_family, text=title_txt, padding=8)
+                box = ttk.LabelFrame(tab_family, text=title_txt, style="Card.TLabelframe")
                 box.pack(fill=tk.X, padx=8, pady=5)
                 box.columnconfigure(0, weight=1)
                 box.columnconfigure(1, weight=1)
@@ -1255,8 +1948,8 @@ class StammbaumApp(tk.Tk):
                     row=5, column=1, sticky="ew", padx=(6, 0), pady=(1, 0)
                 )
 
-                ttk.Label(box, text=i18n.tr("trauvers"), style="Sidebar.TLabel").grid(
-                    row=6, column=0, columnspan=2, sticky="w", pady=(5, 0)
+                ttk.Label(box, text=f"❝ {i18n.tr('trauvers')}", style="Section.TLabel").grid(
+                    row=6, column=0, columnspan=2, sticky="w", pady=(6, 0)
                 )
                 ttk.Entry(box, textvariable=fvars["marriage_verse"]).grid(
                     row=7, column=0, columnspan=2, sticky="ew", pady=(1, 0)
@@ -1316,6 +2009,7 @@ class StammbaumApp(tk.Tk):
             if getattr(ev, "images", None):
                 parts.append(f"🖼 {len(ev.images)}")
             self._events_listbox.insert(tk.END, " ".join(parts))
+        self._events_listbox.bind("<Double-Button-1>", lambda _e: self.edit_event())
 
         ev_btns = ttk.Frame(tab_family, style="Sidebar.TFrame")
         ev_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
@@ -1327,9 +2021,13 @@ class StammbaumApp(tk.Tk):
         ttk.Label(tab_media, text=i18n.tr("photo"), style="Section.TLabel").pack(anchor=tk.W, padx=8, pady=(8, 4))
         preview_frame = ttk.Frame(tab_media, style="Sidebar.TFrame")
         preview_frame.pack(fill=tk.X, padx=8, pady=4)
-        self._editor_photo_ref = _load_tk_image(p.photo, 128, 128) if p.photo else None
+        self._editor_photo_ref = (
+            _load_circular_tk_image(p.photo, 112, border_color=bar_col, border_w=3)
+            if p.photo
+            else None
+        )
         if self._editor_photo_ref is not None:
-            ttk.Label(preview_frame, image=self._editor_photo_ref, relief=tk.SOLID, style="Sidebar.TLabel").pack(pady=4)
+            ttk.Label(preview_frame, image=self._editor_photo_ref, style="Sidebar.TLabel").pack(pady=4)
         else:
             ttk.Label(preview_frame, text=i18n.tr("no_photo"), style="Muted.TLabel").pack(pady=10)
 
@@ -1530,9 +2228,63 @@ class StammbaumApp(tk.Tk):
         self.canvas.bind("<ButtonRelease-1>", self._on_release)
         self.canvas.bind("<Double-Button-1>", self._on_double_click)
         self.canvas.bind("<Button-3>", self._on_right_click)
+        self.canvas.bind("<Motion>", self._on_canvas_motion)
+        self.canvas.bind("<Leave>", self._on_canvas_leave)
         self.canvas.bind("<MouseWheel>", self._on_wheel)
         self.canvas.bind("<Button-4>", lambda e: self._zoom_at(1.12, e.x, e.y))
         self.canvas.bind("<Button-5>", lambda e: self._zoom_at(1 / 1.12, e.x, e.y))
+
+    def _on_canvas_motion(self, e) -> None:
+        if self._drag_moved:
+            return
+        pid = self._person_at_screen_pos(e.x, e.y)
+        if pid == self._hovered_pid:
+            return
+        self._hovered_pid = pid
+        self.canvas.delete("hover_ring")
+        if not pid:
+            self.canvas.configure(cursor="")
+            self.set_status(self._base_status_text)
+            return
+        self.canvas.configure(cursor="hand2")
+        theme = get_theme(self.theme_name.get())
+        page_bg = str(self.bg_color.get() or theme["bg"])
+        acc = str(theme.get("accent", "#d46b50"))
+        hover_col = _blend_hex(page_bg, acc, 0.58)
+        bbox = self.canvas.bbox(f"card:{pid}")
+        if bbox:
+            pad = max(2.5, 4.0 * self._applied_tree_scale)
+            card_r = float(theme.get("card_radius", 8.0))
+            rad = 0.0 if card_r <= 0.0 else max(2.0, card_r * self._applied_tree_scale + 2.0)
+            self._create_rounded_rect(
+                bbox[0] - pad,
+                bbox[1] - pad,
+                bbox[2] + pad,
+                bbox[3] + pad,
+                rad,
+                fill="",
+                outline=hover_col,
+                width=2.2,
+                tags=("tree", "hover_ring"),
+            )
+            try:
+                self.canvas.tag_lower("hover_ring", f"card:{pid}")
+            except tk.TclError:
+                pass
+        p = self.tree.get_person(pid)
+        if p is not None:
+            span = f" {p.life_span()}" if p.life_span() else ""
+            self.set_status(
+                f"{p.full_name()}{span}  ·  {i18n.tr('canvas_hover_hint')}",
+                transient=True,
+            )
+
+    def _on_canvas_leave(self, _e=None) -> None:
+        if self._hovered_pid is not None:
+            self._hovered_pid = None
+            self.canvas.delete("hover_ring")
+            self.canvas.configure(cursor="")
+            self.set_status(self._base_status_text)
 
     def _person_at_screen_pos(self, sx: int, sy: int) -> str | None:
         cx = self.canvas.canvasx(sx)
@@ -1635,6 +2387,8 @@ class StammbaumApp(tk.Tk):
             return
         cx = self.canvas.canvasx(sx)
         cy = self.canvas.canvasy(sy)
+        self._hovered_pid = None
+        self.canvas.delete("hover_ring")
         self.scale = new_scale
         self._applied_tree_scale = new_scale
         self.canvas.scale("tree", cx, cy, actual, actual)
@@ -1656,7 +2410,9 @@ class StammbaumApp(tk.Tk):
             return
         cw = max(self.canvas.winfo_width() - 40, 200)
         ch = max(self.canvas.winfo_height() - 40, 200)
-        self.scale = max(0.25, min(1.5, cw / max(self._layout.width, 1), ch / max(self._layout.height, 1)))
+        fit_w = max(self._layout.width + 96.0, 1.0)
+        fit_h = max(self._layout.height + 140.0, 1.0)
+        self.scale = max(0.25, min(1.5, cw / fit_w, ch / fit_h))
         self.zoom_label.configure(text=f"{int(round(self.scale * 100))} %")
         self.redraw(apply_first=False)
 
@@ -3188,9 +3944,10 @@ class StammbaumApp(tk.Tk):
         self.apply_editor_safely()
         dlg = tk.Toplevel(self)
         dlg.title(i18n.tr("ai_chronicle"))
-        dlg.geometry("440x290")
+        dlg.geometry("440x295")
         dlg.transient(self)
         dlg.grab_set()
+        self._style_dialog(dlg)
 
         pad = {"padx": 14, "pady": (10, 0)}
         ttk.Label(dlg, text=i18n.tr("design")).pack(anchor=tk.W, **pad)
@@ -3207,6 +3964,7 @@ class StammbaumApp(tk.Tk):
             dlg,
             text="Mit KI-Texten anreichern (Vorwort & Familien-Erzählung)",
             variable=use_ai_var,
+            style="Bg.TCheckbutton",
         ).pack(anchor=tk.W, padx=14, pady=(12, 4))
 
         def do_export() -> None:
@@ -3317,6 +4075,7 @@ class StammbaumApp(tk.Tk):
             dlg,
             text=i18n.tr("ai_design_use_ai"),
             variable=use_ai_var,
+            style="Bg.TCheckbutton",
         ).pack(anchor=tk.W, padx=14, pady=(8, 6))
 
         # Extern erstellten KI-Designvorschlag (JSON) per Copy & Paste einfuegen
@@ -3523,8 +4282,8 @@ class StammbaumApp(tk.Tk):
         self.apply_editor_safely()
         dlg = tk.Toplevel(self)
         dlg.title(i18n.tr("print_export"))
-        dlg.geometry("520x620")
-        dlg.minsize(480, 520)
+        dlg.geometry("560x660")
+        dlg.minsize(500, 540)
         dlg.transient(self)
         dlg.grab_set()
         self._style_dialog(dlg)
@@ -3586,7 +4345,7 @@ class StammbaumApp(tk.Tk):
         ttk.Radiobutton(o_frame, text=i18n.tr("landscape"), variable=orient_var, value="landscape").pack(side=tk.LEFT, padx=14)
         auto_orient_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(
-            body, text=i18n.tr("auto_orient"), variable=auto_orient_var
+            body, text=i18n.tr("auto_orient"), variable=auto_orient_var, style="Bg.TCheckbutton"
         ).pack(anchor=tk.W, pady=(4, 0))
 
         # 3. Seitenaufteilung / Druckmodus (mit intelligentem Standard & Tipp)
@@ -3602,9 +4361,17 @@ class StammbaumApp(tk.Tk):
         mode_var = tk.StringVar(value=default_mode_lbl)
         ttk.Combobox(body, textvariable=mode_var, values=list(mode_map), state="readonly").pack(fill=tk.X)
         tip_text = i18n.tr("export_tip_large") if is_large_tree else i18n.tr("export_tip_small")
-        ttk.Label(body, text=tip_text, wraplength=470, foreground=str(pal["ui_muted"])).pack(
+        ttk.Label(body, text=tip_text, wraplength=490, foreground=str(pal["ui_muted"])).pack(
             anchor=tk.W, pady=(3, 2)
         )
+
+        include_memories_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            body,
+            text=i18n.tr("export_include_memories"),
+            variable=include_memories_var,
+            style="Bg.TCheckbutton",
+        ).pack(anchor=tk.W, pady=(4, 2))
 
         # 4. Bereich + Layout-Stil
         ttk.Label(body, text=i18n.tr("scope")).pack(anchor=tk.W, **pad)
@@ -3708,6 +4475,12 @@ class StammbaumApp(tk.Tk):
                 return
             opts = _export_opts()
             try:
+                sig_params = inspect.signature(export_view).parameters
+                if "include_memories" in sig_params:
+                    opts["include_memories"] = bool(include_memories_var.get())
+            except (TypeError, ValueError):
+                pass
+            try:
                 pages = export_view(
                     self.tree,
                     path,
@@ -3749,23 +4522,30 @@ class StammbaumApp(tk.Tk):
             except Exception as exc:
                 messagebox.showerror("Export fehlgeschlagen", str(exc), parent=dlg)
 
+        def open_html_book() -> None:
+            dlg.destroy()
+            self.open_chronicle_export_dialog()
+
         ttk.Button(btns, text=i18n.tr("export_pdf_btn"), command=do_export_pdf, style="Accent.TButton").pack(
             side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 6)
         )
         ttk.Button(btns, text=i18n.tr("export_svg_btn"), command=do_export_svg).pack(
+            side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 6)
+        )
+        ttk.Button(btns, text=i18n.tr("export_html_book_btn"), command=open_html_book).pack(
             side=tk.LEFT, expand=True, fill=tk.X
         )
         return dlg
 
     # ---------------------------------------------------------- Zeichnen
-    def _create_rounded_rect(
-        self, x1: float, y1: float, x2: float, y2: float, r: float, **kwargs
+    def _create_rounded_rect_on(
+        self, canvas: tk.Canvas, x1: float, y1: float, x2: float, y2: float, r: float, **kwargs
     ) -> int:
         w = max(0.0, x2 - x1)
         h = max(0.0, y2 - y1)
         rad = max(0.0, min(float(r), w / 2.0, h / 2.0))
         if rad <= 0.8:
-            return self.canvas.create_rectangle(x1, y1, x2, y2, **kwargs)
+            return canvas.create_rectangle(x1, y1, x2, y2, **kwargs)
         pts = [
             x1 + rad, y1,
             x1 + rad, y1,
@@ -3788,7 +4568,40 @@ class StammbaumApp(tk.Tk):
             x1, y1 + rad,
             x1, y1,
         ]
-        return self.canvas.create_polygon(pts, smooth=True, **kwargs)
+        return canvas.create_polygon(pts, smooth=True, **kwargs)
+
+    def _create_rounded_rect(
+        self, x1: float, y1: float, x2: float, y2: float, r: float, **kwargs
+    ) -> int:
+        return self._create_rounded_rect_on(self.canvas, x1, y1, x2, y2, r, **kwargs)
+
+    def _draw_canvas_heart(
+        self, cx: float, cy: float, size: float, fill: str, outline: str = "", tags: tuple = ("tree",)
+    ) -> None:
+        s = float(size)
+        pts = [
+            cx, cy + s * 1.05,
+            cx - s * 1.15, cy + s * 0.15,
+            cx - s * 1.15, cy - s * 0.65,
+            cx - s * 0.55, cy - s * 1.05,
+            cx, cy - s * 0.45,
+            cx + s * 0.55, cy - s * 1.05,
+            cx + s * 1.15, cy - s * 0.65,
+            cx + s * 1.15, cy + s * 0.15,
+        ]
+        self.canvas.create_polygon(pts, smooth=True, fill=fill, outline=outline, tags=tags)
+
+    def _derive_canvas_banner_title(self, tree: FamilyTree) -> str:
+        counts: dict[str, int] = {}
+        for person in tree.persons.values():
+            sn = (person.effective_surname() or "").strip()
+            if sn:
+                counts[sn] = counts.get(sn, 0) + 1
+        base = i18n.tr("tree_banner_title")
+        if not counts:
+            return base
+        top_sn = max(counts.items(), key=lambda kv: kv[1])[0]
+        return f"{base} · {top_sn}"
 
     @staticmethod
     def _person_initials(p: Person) -> str:
@@ -3806,124 +4619,336 @@ class StammbaumApp(tk.Tk):
             return "?"
         return "".join(parts)
 
-    def _draw_canvas_artwork(self, theme: dict, width: float, height: float) -> None:
-        """Zeichnet dezente Eck-Ornamente / botanische Akzente auf den Canvas-Hintergrund."""
+    def _draw_canvas_artwork(
+        self, theme: dict, width: float, height: float, banner_title: str = ""
+    ) -> None:
+        """Zeichnet ein liebevolles Bilderbuch-Dekor und Familienwappen auf den Canvas-Hintergrund."""
         artwork = str(theme.get("artwork", "minimal") or "minimal")
+        page_bg = str(self.bg_color.get() or theme["bg"])
+        is_dark = bool(theme.get("is_dark", False))
+        card_r = float(theme.get("card_radius", 8.0))
         orn = str(theme.get("ornament_color") or theme.get("box_shadow") or "#dcd6c8")
         acc = str(theme.get("accent") or "#9c7943")
+        line_col = str(theme.get("line") or "#7a5a42")
+        male_bar = str(theme.get("male_bar") or acc)
+        female_bar = str(theme.get("female_bar") or acc)
+
+        soft_1 = _blend_hex(page_bg, orn, 0.45)
+        soft_2 = _blend_hex(page_bg, acc, 0.18)
+        soft_3 = _blend_hex(page_bg, line_col, 0.34)
+        tint_m = _blend_hex(page_bg, male_bar, 0.16)
+        tint_f = _blend_hex(page_bg, female_bar, 0.16)
+        stitch_col = _blend_hex(page_bg, acc, 0.32)
+
         w = max(width, 640.0)
         h = max(height, 420.0)
-        x0, y0 = -36.0, -36.0
-        x1, y1 = w + 36.0, h + 36.0
+        x0, y0 = -48.0, -96.0
+        x1, y1 = w + 48.0, h + 44.0
         tags = ("tree", "bg_art")
 
+        # 0. Warmer Bilderbuch-Rahmen + gesteppte Innennaht
+        if card_r > 0.0 and artwork != "minimal":
+            frame_fill = _blend_hex(
+                page_bg, theme.get("header_bg", page_bg), 0.28 if not is_dark else 0.18
+            )
+            self._create_rounded_rect(
+                x0, y0, x1, y1, min(20.0, card_r + 6.0),
+                fill=frame_fill, outline=soft_3, width=1.4, tags=tags,
+            )
+            self._create_rounded_rect(
+                x0 + 8, y0 + 8, x1 - 8, y1 - 8, min(15.0, card_r + 2.0),
+                fill="", outline=stitch_col, width=1.0, dash=(4, 5), tags=tags,
+            )
+        elif artwork != "minimal":
+            self.canvas.create_rectangle(x0, y0, x1, y1, outline=soft_3, width=1.2, tags=tags)
+            self.canvas.create_rectangle(
+                x0 + 6, y0 + 6, x1 - 6, y1 - 6, outline=_blend_hex(page_bg, acc, 0.24), width=0.8, tags=tags
+            )
+
+        # 1. Alle 7 kuratierten Dekor-Artworks
         if artwork == "botanical":
-            for cx, cy, dx, dy in (
-                (x0 + 14, y0 + 14, 1, 1),
-                (x1 - 14, y0 + 14, -1, 1),
-                (x0 + 14, y1 - 14, 1, -1),
-                (x1 - 14, y1 - 14, -1, -1),
+            cx = w / 2.0
+            canopy_y = h * 0.42
+            self.canvas.create_oval(
+                cx - w * 0.34, canopy_y - h * 0.22, cx + w * 0.34, canopy_y + h * 0.20,
+                fill=tint_m, outline="", tags=tags,
+            )
+            self.canvas.create_oval(
+                cx - w * 0.42, canopy_y - h * 0.10, cx - w * 0.02, canopy_y + h * 0.18,
+                fill=soft_1, outline="", tags=tags,
+            )
+            self.canvas.create_oval(
+                cx + w * 0.02, canopy_y - h * 0.10, cx + w * 0.42, canopy_y + h * 0.18,
+                fill=soft_1, outline="", tags=tags,
+            )
+            bark = _blend_hex(page_bg, line_col, 0.26)
+            base_y = y1 - 24.0
+            mid_y = h * 0.62
+            self.canvas.create_line(
+                cx - 9, base_y, cx - 4, (base_y + mid_y) / 2, cx, mid_y,
+                smooth=True, fill=bark, width=7.5, capstyle=tk.ROUND, tags=tags,
+            )
+            self.canvas.create_line(
+                cx + 9, base_y, cx + 4, (base_y + mid_y) / 2, cx, mid_y,
+                smooth=True, fill=bark, width=7.5, capstyle=tk.ROUND, tags=tags,
+            )
+            # Wurzeln
+            self.canvas.create_line(
+                cx - 6, base_y - 4, cx - 42, base_y + 2, cx - 82, base_y + 4,
+                smooth=True, fill=bark, width=3.0, capstyle=tk.ROUND, tags=tags,
+            )
+            self.canvas.create_line(
+                cx + 6, base_y - 4, cx + 42, base_y + 2, cx + 82, base_y + 4,
+                smooth=True, fill=bark, width=3.0, capstyle=tk.ROUND, tags=tags,
+            )
+            # Ausladende Äste
+            self.canvas.create_line(
+                cx, mid_y, cx - w * 0.14, mid_y - h * 0.10, cx - w * 0.28, canopy_y,
+                smooth=True, fill=bark, width=3.2, capstyle=tk.ROUND, tags=tags,
+            )
+            self.canvas.create_line(
+                cx, mid_y, cx + w * 0.14, mid_y - h * 0.10, cx + w * 0.28, canopy_y,
+                smooth=True, fill=bark, width=3.2, capstyle=tk.ROUND, tags=tags,
+            )
+            # Eck-Beeren- und Blattzweige
+            leaf_col = _blend_hex(page_bg, male_bar, 0.36)
+            berry_col = _blend_hex(page_bg, acc, 0.62)
+            for bx, by, dx, dy in (
+                (x0 + 18, y0 + 18, 1, 1),
+                (x1 - 18, y0 + 18, -1, 1),
+                (x0 + 18, y1 - 18, 1, -1),
+                (x1 - 18, y1 - 18, -1, -1),
             ):
                 self.canvas.create_line(
-                    cx, cy + dy * 52, cx + dx * 18, cy + dy * 18, cx + dx * 62, cy,
-                    smooth=True, fill=orn, width=2.2, tags=tags,
+                    bx, by + dy * 54, bx + dx * 20, by + dy * 20, bx + dx * 64, by,
+                    smooth=True, fill=bark, width=2.2, capstyle=tk.ROUND, tags=tags,
                 )
                 for lx, ly, rx, ry in (
-                    (cx + dx * 22, cy + dy * 28, 11, 6),
-                    (cx + dx * 38, cy + dy * 12, 10, 5),
-                    (cx + dx * 10, cy + dy * 42, 6, 10),
+                    (bx + dx * 22, by + dy * 28, 11, 5.5),
+                    (bx + dx * 42, by + dy * 13, 10, 5.0),
+                    (bx + dx * 11, by + dy * 42, 5.5, 10),
                 ):
                     self.canvas.create_oval(
-                        lx - rx, ly - ry, lx + rx, ly + ry,
-                        fill=orn, outline="", tags=tags,
+                        lx - rx, ly - ry, lx + rx, ly + ry, fill=leaf_col, outline="", tags=tags
                     )
-        elif artwork == "watercolor":
-            for cx, cy, rad in (
-                (x0 + 36, y0 + 30, 52),
-                (x1 - 36, y0 + 34, 46),
-                (x0 + 40, y1 - 32, 48),
-                (x1 - 38, y1 - 34, 54),
-            ):
+                for rdx, rdy in ((28, 18), (18, 30), (48, 8)):
+                    px, py = bx + dx * rdx, by + dy * rdy
+                    self.canvas.create_oval(
+                        px - 3.2, py - 3.2, px + 3.2, py + 3.2, fill=berry_col, outline="", tags=tags
+                    )
+            # Sanfte schwebende Blätter an den Seitenrändern
+            for frac, side in ((0.24, 1), (0.48, -1), (0.72, 1), (0.85, -1)):
+                lx = x0 + 20 if side > 0 else x1 - 20
+                ly = y0 + (y1 - y0) * frac
                 self.canvas.create_oval(
-                    cx - rad, cy - rad * 0.72, cx + rad, cy + rad * 0.72,
-                    fill=orn, outline="", tags=tags,
+                    lx - 7, ly - 3.5, lx + 7, ly + 3.5, fill=soft_1, outline="", tags=tags
                 )
+        elif artwork == "watercolor":
+            clouds = [
+                (x0 + 52, y0 + 42, 76, 48, tint_f),
+                (x0 + 112, y0 + 26, 48, 30, soft_1),
+                (x1 - 54, y0 + 46, 72, 46, tint_m),
+                (x1 - 108, y0 + 28, 44, 28, soft_2),
+                (x0 + 54, y1 - 42, 74, 48, tint_m),
+                (x1 - 52, y1 - 44, 78, 50, tint_f),
+                (x0 + 16, h * 0.45, 32, 72, soft_2),
+                (x1 - 16, h * 0.50, 32, 72, soft_2),
+            ]
+            for cx, cy, rx, ry, col in clouds:
+                self.canvas.create_oval(cx - rx, cy - ry, cx + rx, cy + ry, fill=col, outline="", tags=tags)
+            ring_col = _blend_hex(page_bg, orn, 0.55)
+            self.canvas.create_oval(
+                x0 + 24, y0 + 20, x0 + 96, y0 + 92, outline=ring_col, width=1.1, dash=(2, 4), tags=tags
+            )
+            self.canvas.create_oval(
+                x1 - 96, y1 - 92, x1 - 24, y1 - 20, outline=ring_col, width=1.1, dash=(2, 4), tags=tags
+            )
+            sp_col = _blend_hex(page_bg, acc, 0.55)
+            for sx, sy in ((x0 + 36, y0 + 34), (x1 - 36, y0 + 36), (x0 + 36, y1 - 34), (x1 - 36, y1 - 34)):
+                self.canvas.create_line(sx - 6, sy, sx + 6, sy, fill=sp_col, width=1.4, tags=tags)
+                self.canvas.create_line(sx, sy - 6, sx, sy + 6, fill=sp_col, width=1.4, tags=tags)
         elif artwork == "floral":
+            petal = _blend_hex(page_bg, female_bar, 0.44)
+            petal_alt = _blend_hex(page_bg, orn, 0.56)
+            leaf_col = _blend_hex(page_bg, male_bar, 0.34)
+            center_col = _blend_hex(page_bg, acc, 0.72)
             for cx, cy, dx, dy in (
-                (x0 + 26, y0 + 26, 1, 1),
-                (x1 - 26, y0 + 26, -1, 1),
-                (x0 + 26, y1 - 26, 1, -1),
-                (x1 - 26, y1 - 26, -1, -1),
+                (x0 + 30, y0 + 30, 1, 1),
+                (x1 - 30, y0 + 30, -1, 1),
+                (x0 + 30, y1 - 30, 1, -1),
+                (x1 - 30, y1 - 30, -1, -1),
             ):
+                self.canvas.create_line(
+                    cx, cy + dy * 48, cx + dx * 18, cy + dy * 18, cx + dx * 56, cy + dy * 8,
+                    smooth=True, fill=leaf_col, width=1.8, tags=tags,
+                )
+                self.canvas.create_oval(
+                    cx + dx * 12 - 9, cy + dy * 2 - 4, cx + dx * 12 + 9, cy + dy * 2 + 4,
+                    fill=leaf_col, outline="", tags=tags,
+                )
                 for ang in range(0, 360, 72):
-                    rad_a = math.radians(ang)
+                    rad_a = math.radians(ang + 18)
                     px = cx + math.cos(rad_a) * 11
                     py = cy + math.sin(rad_a) * 11
                     self.canvas.create_oval(
-                        px - 7, py - 7, px + 7, py + 7,
-                        fill=orn, outline="", tags=tags,
+                        px - 7, py - 7, px + 7, py + 7, fill=petal, outline="", tags=tags
                     )
-                self.canvas.create_oval(cx - 4, cy - 4, cx + 4, cy + 4, fill=acc, outline="", tags=tags)
-                self.canvas.create_line(
-                    cx + dx * 14, cy + dy * 6, cx + dx * 44, cy + dy * 12,
-                    smooth=True, fill=orn, width=1.6, tags=tags,
-                )
-        elif artwork == "vintage":
-            self.canvas.create_rectangle(x0 + 8, y0 + 8, x1 - 8, y1 - 8, outline=orn, width=1.5, tags=tags)
-            for cx, cy, dx, dy in (
-                (x0 + 14, y0 + 14, 1, 1),
-                (x1 - 14, y0 + 14, -1, 1),
-                (x0 + 14, y1 - 14, 1, -1),
-                (x1 - 14, y1 - 14, -1, -1),
-            ):
-                self.canvas.create_line(cx, cy + dy * 28, cx, cy, cx + dx * 28, cy, fill=acc, width=1.6, tags=tags)
-        elif artwork == "celestial":
-            for sx, sy, sz in (
-                (x0 + 30, y0 + 26, 9),
-                (x0 + 62, y0 + 48, 5),
-                (x1 - 34, y0 + 28, 8),
-                (x1 - 60, y0 + 52, 5),
-                (x0 + 34, y1 - 30, 7),
-                (x1 - 30, y1 - 28, 9),
-            ):
-                self.canvas.create_line(sx - sz, sy, sx + sz, sy, fill=orn, width=1.5, tags=tags)
-                self.canvas.create_line(sx, sy - sz, sx, sy + sz, fill=orn, width=1.5, tags=tags)
-                self.canvas.create_oval(sx - 2, sy - 2, sx + 2, sy + 2, fill=acc, outline="", tags=tags)
+                self.canvas.create_oval(cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5, fill=center_col, outline="", tags=tags)
+                # Zweite kleine Begleitblüte
+                bx2, by2 = cx + dx * 24, cy + dy * 18
+                for ang in range(0, 360, 72):
+                    rad_a = math.radians(ang)
+                    px = bx2 + math.cos(rad_a) * 6.5
+                    py = by2 + math.sin(rad_a) * 6.5
+                    self.canvas.create_oval(
+                        px - 4.5, py - 4.5, px + 4.5, py + 4.5, fill=petal_alt, outline="", tags=tags
+                    )
+                self.canvas.create_oval(bx2 - 2.6, by2 - 2.6, bx2 + 2.6, by2 + 2.6, fill=center_col, outline="", tags=tags)
+            for frac in (0.32, 0.56, 0.78):
+                py = y0 + (y1 - y0) * frac
+                self.canvas.create_oval(x0 + 11, py - 3, x0 + 21, py + 3, fill=petal, outline="", tags=tags)
+                self.canvas.create_oval(x1 - 21, py - 3, x1 - 11, py + 3, fill=petal, outline="", tags=tags)
         elif artwork == "festlich":
             import zlib as _zlib
             rnd = random.Random(_zlib.crc32(str(self._active_monogram or "festlich").encode("utf-8")))
-            self.canvas.create_rectangle(x0 + 8, y0 + 8, x1 - 8, y1 - 8, outline=orn, width=1.2, tags=tags)
-            self.canvas.create_rectangle(x0 + 13, y0 + 13, x1 - 13, y1 - 13, outline=orn, width=0.7, tags=tags)
-            conf_cols = [orn, acc, theme.get("male_bar", acc), theme.get("female_bar", acc)]
+            flag_cols = [acc, male_bar, female_bar, orn]
+            # Verspielte Wimpelkette in den oberen Ecken
+            for start_x, end_x in ((x0 + 16, x0 + 226), (x1 - 226, x1 - 16)):
+                mid_x = (start_x + end_x) / 2.0
+                sy = y0 + 18.0
+                sag_y = y0 + 42.0
+                self.canvas.create_line(
+                    start_x, sy, mid_x, sag_y, end_x, sy,
+                    smooth=True, fill=soft_3, width=1.6, tags=tags,
+                )
+                n_flags = 7
+                for i in range(n_flags):
+                    t = (i + 0.5) / n_flags
+                    fx = start_x + (end_x - start_x) * t
+                    fy = sy + (sag_y - sy) * (4 * t * (1 - t)) * 0.78
+                    fw = 9.0
+                    fh = 15.0
+                    col = _blend_hex(page_bg, flag_cols[i % len(flag_cols)], 0.75)
+                    self.canvas.create_polygon(
+                        fx - fw, fy, fx + fw, fy, fx, fy + fh,
+                        fill=col, outline="", tags=tags,
+                    )
             zone = min(w, h) * 0.16
-            for _i in range(90):
+            for _i in range(80):
                 fx = rnd.uniform(x0 + 16, x1 - 16)
                 fy = rnd.uniform(y0 + 16, y1 - 16)
                 edge_dist = min(fx - x0, x1 - fx, fy - y0, y1 - fy)
                 if edge_dist > zone and rnd.random() < 0.8:
                     continue
-                cw = rnd.uniform(3.0, 6.5)
-                ch = rnd.uniform(1.5, 3.0)
-                col = conf_cols[rnd.randrange(len(conf_cols))]
+                cw = rnd.uniform(3.0, 6.2)
+                ch = rnd.uniform(1.6, 3.2)
+                col = flag_cols[rnd.randrange(len(flag_cols))]
                 self.canvas.create_oval(fx - cw, fy - ch, fx + cw, fy + ch, fill=col, outline="", tags=tags)
-            for sx, sy in (
-                (x0 + 24, y0 + 24),
-                (x1 - 24, y0 + 24),
-                (x0 + 24, y1 - 24),
-                (x1 - 24, y1 - 24),
-            ):
+            for sx, sy in ((x0 + 24, y1 - 24), (x1 - 24, y1 - 24)):
                 sz = 8
                 self.canvas.create_line(sx - sz, sy, sx + sz, sy, fill=acc, width=1.5, tags=tags)
                 self.canvas.create_line(sx, sy - sz, sx, sy + sz, fill=acc, width=1.5, tags=tags)
                 self.canvas.create_oval(sx - 2, sy - 2, sx + 2, sy + 2, fill=acc, outline="", tags=tags)
+        elif artwork == "vintage":
+            r_out = 0.0 if card_r <= 0.0 else 10.0
+            self._create_rounded_rect(
+                x0 + 14, y0 + 14, x1 - 14, y1 - 14, r_out, fill="", outline=orn, width=1.2, tags=tags
+            )
+            for cx, cy, dx, dy in (
+                (x0 + 24, y0 + 24, 1, 1),
+                (x1 - 24, y0 + 24, -1, 1),
+                (x0 + 24, y1 - 24, 1, -1),
+                (x1 - 24, y1 - 24, -1, -1),
+            ):
+                self.canvas.create_oval(cx - 10, cy - 10, cx + 10, cy + 10, fill=soft_1, outline=acc, width=1.2, tags=tags)
+                self.canvas.create_oval(cx - 4, cy - 4, cx + 4, cy + 4, fill=acc, outline="", tags=tags)
+                self.canvas.create_line(
+                    cx, cy + dy * 28, cx, cy, cx + dx * 28, cy, fill=acc, width=1.4, tags=tags
+                )
+        elif artwork == "celestial":
+            neb = _blend_hex(page_bg, orn, 0.28)
+            self.canvas.create_oval(x0 + 18, y0 + 12, x0 + 150, y0 + 90, fill=neb, outline="", tags=tags)
+            self.canvas.create_oval(x1 - 150, y1 - 90, x1 - 18, y1 - 12, fill=neb, outline="", tags=tags)
+            # Goldene Mondsichel oben rechts
+            moon_x, moon_y = x1 - 44.0, y0 + 38.0
+            moon_mask = _blend_hex(page_bg, theme.get("header_bg", page_bg), 0.28 if not is_dark else 0.18) if card_r > 0 else page_bg
+            self.canvas.create_oval(moon_x - 15, moon_y - 15, moon_x + 15, moon_y + 15, fill=acc, outline="", tags=tags)
+            self.canvas.create_oval(moon_x - 9, moon_y - 18, moon_x + 21, moon_y + 12, fill=moon_mask, outline="", tags=tags)
+            # Sternbilder
+            const_pts = [
+                (x0 + 36, y0 + 30), (x0 + 72, y0 + 48), (x0 + 110, y0 + 28),
+            ]
+            for i in range(len(const_pts) - 1):
+                self.canvas.create_line(*const_pts[i], *const_pts[i + 1], fill=soft_3, width=1.0, dash=(2, 3), tags=tags)
+            for sx, sy, sz in (
+                (x0 + 36, y0 + 30, 9),
+                (x0 + 72, y0 + 48, 5),
+                (x0 + 110, y0 + 28, 7),
+                (x1 - 92, y0 + 34, 6),
+                (x0 + 38, y1 - 32, 7),
+                (x1 - 36, y1 - 30, 9),
+            ):
+                self.canvas.create_oval(sx - sz - 3, sy - sz - 3, sx + sz + 3, sy + sz + 3, fill=soft_2, outline="", tags=tags)
+                self.canvas.create_line(sx - sz, sy, sx + sz, sy, fill=orn, width=1.5, tags=tags)
+                self.canvas.create_line(sx, sy - sz, sx, sy + sz, fill=orn, width=1.5, tags=tags)
+                self.canvas.create_oval(sx - 2.2, sy - 2.2, sx + 2.2, sy + 2.2, fill=acc, outline="", tags=tags)
         else:  # minimal
             for cx, cy, dx, dy in (
-                (x0 + 12, y0 + 12, 1, 1),
-                (x1 - 12, y0 + 12, -1, 1),
-                (x0 + 12, y1 - 12, 1, -1),
-                (x1 - 12, y1 - 12, -1, -1),
+                (x0 + 14, y0 + 14, 1, 1),
+                (x1 - 14, y0 + 14, -1, 1),
+                (x0 + 14, y1 - 14, 1, -1),
+                (x1 - 14, y1 - 14, -1, -1),
             ):
-                self.canvas.create_line(cx, cy + dy * 22, cx, cy, cx + dx * 22, cy, fill=orn, width=1.6, tags=tags)
+                self.canvas.create_line(cx, cy + dy * 24, cx, cy, cx + dx * 24, cy, fill=orn, width=1.6, tags=tags)
+                self.canvas.create_oval(cx - 2.5, cy - 2.5, cx + 2.5, cy + 2.5, fill=acc, outline="", tags=tags)
+
+        # 2. Schwebendes Familien-Titel-Wappen über dem Stammbaum
+        title_txt = banner_title or i18n.tr("tree_banner_title")
+        eff_motto = self._active_motto or str(theme.get("motto") or "")
+        crest_cx = w / 2.0
+        crest_cy = -46.0
+        plaque_w = min(max(260.0, len(title_txt) * 10.5 + 96.0), max(w - 40.0, 320.0))
+        plaque_h = 46.0 if eff_motto else 34.0
+        plaque_r = 0.0 if card_r <= 0.0 else min(16.0, plaque_h / 2.0)
+        plaque_bg = str(theme.get("header_bg") or theme.get("box_fill") or "#fffdf7")
+        plaque_border = str(theme.get("box_outline") or acc)
+        sh_col = str(theme.get("box_shadow") or _blend_hex(page_bg, line_col, 0.25))
+
+        px1, py1 = crest_cx - plaque_w / 2.0, crest_cy - plaque_h / 2.0
+        px2, py2 = crest_cx + plaque_w / 2.0, crest_cy + plaque_h / 2.0
+        self._create_rounded_rect(
+            px1 + 2.5, py1 + 2.5, px2 + 2.5, py2 + 2.5, plaque_r, fill=sh_col, outline="", tags=tags
+        )
+        self._create_rounded_rect(
+            px1, py1, px2, py2, plaque_r, fill=plaque_bg, outline=plaque_border, width=1.2, tags=tags
+        )
+        # Zarte Seiten-Schnörkel im Titel-Banner
+        fl_y = crest_cy - 6.0 if eff_motto else crest_cy
+        approx_tw = len(title_txt) * 8.2
+        fl_left = max(px1 + 14.0, crest_cx - approx_tw / 2.0 - 26.0)
+        fl_right = min(px2 - 14.0, crest_cx + approx_tw / 2.0 + 26.0)
+        if fl_left - (px1 + 12.0) > 10.0:
+            self.canvas.create_line(px1 + 12.0, fl_y, fl_left, fl_y, fill=acc, width=1.2, tags=tags)
+            self.canvas.create_oval(fl_left - 2.5, fl_y - 2.5, fl_left + 2.5, fl_y + 2.5, fill=acc, outline="", tags=tags)
+            self.canvas.create_line(fl_right, fl_y, px2 - 12.0, fl_y, fill=acc, width=1.2, tags=tags)
+            self.canvas.create_oval(fl_right - 2.5, fl_y - 2.5, fl_right + 2.5, fl_y + 2.5, fill=acc, outline="", tags=tags)
+        self.canvas.create_text(
+            crest_cx,
+            crest_cy - 7.0 if eff_motto else crest_cy,
+            text=title_txt,
+            fill=theme["text"],
+            font=(UI_SERIF_FONT, 12, "bold"),
+            tags=tags,
+        )
+        if eff_motto:
+            self.canvas.create_text(
+                crest_cx,
+                crest_cy + 11.0,
+                text=eff_motto,
+                fill=theme["subtext"],
+                font=(UI_SERIF_FONT, 8, "italic"),
+                tags=tags,
+            )
 
     def _group_curved_edges(
         self, edges: list
@@ -4039,7 +5064,9 @@ class StammbaumApp(tk.Tk):
         if getattr(edge, "label", ""):
             mx = (x1 + x2) / 2.0
             my = (y1 + y2) / 2.0
-            self._pending_pills.append((mx, my, edge.label, color, theme["subtext"], (UI_FONT, 7)))
+            self._pending_pills.append(
+                (mx, my, edge.label, color, theme["subtext"], (UI_FONT, 7), getattr(edge, "kind", ""))
+            )
 
     def _draw_edge_pill(
         self,
@@ -4050,24 +5077,52 @@ class StammbaumApp(tk.Tk):
         txt_fill: str,
         font_spec: tuple,
         theme: dict,
+        edge_kind: str = "",
     ) -> None:
-        pill_w = max(28.0, len(label) * 6.5 + 14.0)
-        pill_h = 17.0
-        pill_fill = theme.get("box_fill", "#ffffff")
+        show_heart = (
+            edge_kind == "couple"
+            and not label.startswith(("o|o", "o/o", "†", "♥"))
+        )
+        pill_w = max(30.0, len(label) * 6.5 + 16.0 + (11.0 if show_heart else 0.0))
+        pill_h = 18.0
+        card_r = float(theme.get("card_radius", 8.0))
+        pill_r = 0.0 if card_r <= 0.0 else pill_h / 2.0
+        base_fill = str(theme.get("box_fill", "#ffffff"))
+        pill_fill = _blend_hex(base_fill, pill_outline, 0.10)
+        sh_col = str(theme.get("box_shadow") or _blend_hex(str(theme.get("bg", "#fbf4e6")), pill_outline, 0.24))
+
+        # Weicher Pillen-Schatten
+        self._create_rounded_rect(
+            mx - pill_w / 2.0 + 1.5,
+            my - pill_h / 2.0 + 1.8,
+            mx + pill_w / 2.0 + 1.5,
+            my + pill_h / 2.0 + 1.8,
+            pill_r,
+            fill=sh_col,
+            outline="",
+            tags=("tree",),
+        )
         self._create_rounded_rect(
             mx - pill_w / 2.0,
             my - pill_h / 2.0,
             mx + pill_w / 2.0,
             my + pill_h / 2.0,
-            pill_h / 2.0,
+            pill_r,
             fill=pill_fill,
             outline=pill_outline,
             width=1.2,
             tags=("tree",),
         )
-        self.canvas.create_text(
-            mx, my, text=label, fill=txt_fill, font=font_spec, tags=("tree",),
-        )
+        if show_heart:
+            hx = mx - pill_w / 2.0 + 9.5
+            self._draw_canvas_heart(hx, my + 0.3, 3.6, pill_outline, tags=("tree",))
+            self.canvas.create_text(
+                mx + 5.5, my, text=label, fill=txt_fill, font=font_spec, tags=("tree",),
+            )
+        else:
+            self.canvas.create_text(
+                mx, my, text=label, fill=txt_fill, font=font_spec, tags=("tree",),
+            )
 
     def redraw(self, apply_first: bool = True) -> None:
         if apply_first:
@@ -4078,12 +5133,15 @@ class StammbaumApp(tk.Tk):
             except Exception:
                 pass
             self._anim_after_id = None
+        self._hovered_pid = None
+        self.canvas.configure(cursor="")
         self.canvas.delete("all")
         self._photo_refs.clear()
         self._pending_pills = []
         self.canvas.configure(bg=self.bg_color.get())
         theme = get_theme(self.theme_name.get())
         self._draw_legend(theme)
+        self._update_stats_pill()
 
         # Hintergrundbild (gekachelt, unterstützt dank Pillow auch JPG/PNG/WEBP)
         if self.bg_image and os.path.isfile(self.bg_image):
@@ -4107,6 +5165,10 @@ class StammbaumApp(tk.Tk):
             )
         else:
             sub = self.tree.subtree(focus, self.view_mode_key)
+            for fid, sfam in sub.families.items():
+                orig_fam = self.tree.families.get(fid)
+                if orig_fam is not None and not getattr(sfam, "marriage_verse", ""):
+                    sfam.marriage_verse = getattr(orig_fam, "marriage_verse", "")
             self._layout = layout_for_view(
                 sub,
                 sub.root_ids,
@@ -4120,31 +5182,56 @@ class StammbaumApp(tk.Tk):
 
         self._origin = (0.0, 0.0)
 
-        # 0. Dezente Hintergrund-Ornamente (nur ohne eigenes Hintergrundbild)
+        # 0. Dekor-Artwork & schwebendes Familien-Titelwappen (ohne eigenes Hintergrundbild)
         if not self.bg_image:
-            self._draw_canvas_artwork(theme, self._layout.width, self._layout.height)
+            self._draw_canvas_artwork(
+                theme,
+                self._layout.width,
+                self._layout.height,
+                banner_title=self._derive_canvas_banner_title(sub),
+            )
 
-        # 1. Verbindungslinien (geschwungene Bézier-Kurven oder orthogonal + Pill-Badges)
+        # 1. Verbindungslinien (geschwungene Bézier-Kurven + organische Knospen-Punkte + Pill-Badges)
         use_curved = theme.get("connector_style", "orthogonal") == "curved" or self.layout_style_key == "radial"
         consumed_edges: set[int] = set()
+        drawn_buds: set[tuple[int, int]] = set()
         if use_curved and self._layout.edges:
             curved_groups, consumed_edges = self._group_curved_edges(self._layout.edges)
             for x1, y1, cx1, cy1, cx2, cy2, x2, y2, src_edge in curved_groups:
                 self._draw_curved_connector(x1, y1, cx1, cy1, cx2, cy2, x2, y2, src_edge, theme)
+                bkey = (round(x1), round(y1))
+                if bkey not in drawn_buds:
+                    drawn_buds.add(bkey)
+                    bud_col = self._edge_color(src_edge, theme)
+                    halo_col = _blend_hex(str(self.bg_color.get() or theme["bg"]), bud_col, 0.25)
+                    self.canvas.create_oval(
+                        x1 - 5.2, y1 - 5.2, x1 + 5.2, y1 + 5.2, fill=halo_col, outline="", tags=("tree",)
+                    )
+                    self.canvas.create_oval(
+                        x1 - 3.4, y1 - 3.4, x1 + 3.4, y1 + 3.4, fill=bud_col, outline="", tags=("tree",)
+                    )
+                    self.canvas.create_oval(
+                        x1 - 1.3, y1 - 1.3, x1 + 1.3, y1 + 1.3,
+                        fill=str(theme.get("box_fill", "#fffdf7")), outline="", tags=("tree",),
+                    )
 
         for idx, e in enumerate(self._layout.edges):
             if idx in consumed_edges:
                 continue
             self._draw_edge(e, theme, curved=use_curved)
 
-        # 2. Personen-Karten (abgerundet, mit Monogramm-Avatar & allen 5 card_style-Varianten)
+        # 2. Personen-Karten (Bilderbuch-Stil mit Zirkular-Medaillons & Mikro-Abzeichen)
         for n in self._layout.nodes:
             self._draw_person(sub, n, theme)
 
-        # 3. Edge-Labels (Hochzeitsdatum, Zwillinge, Adoption ...) immer obendrauf,
-        #    damit sie weder von Linien noch von Karten verdeckt werden
-        for mx, my, label, pill_outline, txt_fill, font_spec in self._pending_pills:
-            self._draw_edge_pill(mx, my, label, pill_outline, txt_fill, font_spec, theme)
+        # 3. Edge-Labels (Hochzeitsdatum, Zwillinge, Adoption ...) immer obendrauf
+        for pill in self._pending_pills:
+            if len(pill) >= 7:
+                mx, my, label, pill_outline, txt_fill, font_spec, ekind = pill[:7]
+            else:
+                mx, my, label, pill_outline, txt_fill, font_spec = pill[:6]
+                ekind = ""
+            self._draw_edge_pill(mx, my, label, pill_outline, txt_fill, font_spec, theme, edge_kind=ekind)
 
         # Aktuellen Zoom anwenden (ggf. mit Einblend-Animation)
         animate = bool(self.animations_var.get())
@@ -4284,16 +5371,20 @@ class StammbaumApp(tk.Tk):
                 txt_fill = color if e.kind == "couple" else theme["subtext"]
                 font_spec = (UI_FONT, 8, "bold") if e.kind == "couple" else (UI_FONT, 7)
 
-            self._pending_pills.append((mx, my, e.label, pill_outline, txt_fill, font_spec))
+            self._pending_pills.append(
+                (mx, my, e.label, pill_outline, txt_fill, font_spec, getattr(e, "kind", ""))
+            )
 
     def _draw_legend(self, theme: dict) -> None:
         if not hasattr(self, "legend_canvas") or not self.legend_canvas.winfo_exists():
             return
         lc = self.legend_canvas
         lc.delete("all")
-        bg = theme.get("ui_surface_alt", theme.get("header_bg", theme["bg"]))
-        border_col = theme.get("ui_border", theme["line"])
-        text_col = theme.get("ui_text", theme["text"])
+        bg = str(theme.get("ui_surface_alt", theme.get("header_bg", theme["bg"])))
+        border_col = str(theme.get("ui_border", theme["line"]))
+        text_col = str(theme.get("ui_text", theme["text"]))
+        card_r = float(theme.get("card_radius", 8.0))
+        pill_r = 0.0 if card_r <= 0.0 else 10.0
         lc.configure(bg=bg)
         lc.create_line(0, 0, 2400, 0, fill=border_col, width=1)
 
@@ -4303,30 +5394,47 @@ class StammbaumApp(tk.Tk):
             (i18n.tr("legend_partnership"), "double", theme.get("couple_married", theme["accent"])),
             (i18n.tr("legend_divorced"), "dotted", theme.get("couple_divorced", theme["line"])),
             (i18n.tr("legend_adopted"), "dashed", theme["line"]),
-            (i18n.tr("legend_twins"), "twin", theme["line"]),
+            (i18n.tr("legend_twins"), "twin", theme["accent"]),
         ]
-        cur_x = 12
-        cy = 15
+        cur_x = 10.0
+        cy = 18.0
         for label, style, col in items:
-            if style == "double":
-                lc.create_line(cur_x, cy - 2, cur_x + 22, cy - 2, fill=col, width=1.4)
-                lc.create_line(cur_x, cy + 2, cur_x + 22, cy + 2, fill=col, width=1.4)
-            elif style == "twin":
-                lc.create_line(cur_x + 3, cy + 4, cur_x + 11, cy - 4, fill=col, width=2.0)
-                lc.create_line(cur_x + 11, cy - 4, cur_x + 19, cy + 4, fill=col, width=2.0)
-            else:
-                kw: dict = {"fill": col, "width": 2.2}
-                if style == "dashed":
-                    kw["dash"] = (5, 3)
-                elif style == "dotted":
-                    kw["dash"] = (2, 2)
-                lc.create_line(cur_x, cy, cur_x + 22, cy, **kw)
-            cur_x += 28
+            col_s = str(col)
+            pill_bg = _blend_hex(bg, col_s, 0.14)
+            pill_outline = _blend_hex(border_col, col_s, 0.45)
             tid = lc.create_text(
-                cur_x, cy, text=label, anchor=tk.W, fill=text_col, font=(UI_FONT, 8)
+                cur_x + 28.0, cy, text=label, anchor=tk.W, fill=text_col, font=(UI_FONT, 8)
             )
             bb = lc.bbox(tid)
-            cur_x = (bb[2] if bb else cur_x + len(label) * 6) + 18
+            txt_w = (bb[2] - bb[0]) if bb else len(label) * 5.6
+            pill_w = 28.0 + txt_w + 10.0
+            pill_id = self._create_rounded_rect_on(
+                lc,
+                cur_x,
+                cy - 11.0,
+                cur_x + pill_w,
+                cy + 11.0,
+                pill_r,
+                fill=pill_bg,
+                outline=pill_outline,
+                width=1.0,
+            )
+            lc.tag_lower(pill_id, tid)
+            ix = cur_x + 7.0
+            if style == "double":
+                lc.create_line(ix, cy - 2, ix + 16, cy - 2, fill=col_s, width=1.4)
+                lc.create_line(ix, cy + 2, ix + 16, cy + 2, fill=col_s, width=1.4)
+            elif style == "twin":
+                lc.create_line(ix + 1, cy + 4, ix + 8, cy - 4, fill=col_s, width=1.8)
+                lc.create_line(ix + 8, cy - 4, ix + 15, cy + 4, fill=col_s, width=1.8)
+            else:
+                kw: dict = {"fill": col_s, "width": 2.0}
+                if style == "dashed":
+                    kw["dash"] = (4, 3)
+                elif style == "dotted":
+                    kw["dash"] = (2, 2)
+                lc.create_line(ix, cy, ix + 16, cy, **kw)
+            cur_x += pill_w + 7.0
 
     def _draw_person(self, tree: FamilyTree, node, theme: dict) -> None:
         p = tree.get_person(node.person_id)
@@ -4337,160 +5445,273 @@ class StammbaumApp(tk.Tk):
         right, bottom = x + BOX_W / 2, y + BOX_H / 2
         ptag = "person:" + p.id
         tags = ("tree", ptag)
+        card_tags = ("tree", ptag, f"card:{p.id}")
 
         card_style = theme.get("card_style", "classic")
-        card_r = float(theme.get("card_radius", 8.0))
+        raw_r = float(theme.get("card_radius", 8.0))
+        sharp = raw_r <= 0.0
+        card_r = 0.0 if sharp else raw_r
+        is_dark = bool(theme.get("is_dark", False))
+        page_bg = str(self.bg_color.get() or theme["bg"])
         fill = theme.get(p.gender, theme["diverse"]) if p.gender in ("m", "f") else theme["diverse"]
         bar_key = {"m": "male_bar", "f": "female_bar"}.get(p.gender, "diverse_bar")
-        bar_color = theme.get(bar_key, theme["accent"])
-        header_bg = theme.get("header_bg", fill)
+        bar_color = str(theme.get(bar_key, theme["accent"]))
+        header_bg = str(theme.get("header_bg", fill))
+        acc = str(theme["accent"])
         selected = p.id == self.selected_id
-        outline = theme["accent"] if selected else theme["box_outline"]
-        lw = 3.0 if selected else 1.5
+        outline = acc if selected else theme["box_outline"]
+        lw = 2.6 if selected else 1.4
 
-        # Weicher Schatten (abgerundet passend zur Karte)
+        # Warmer Auswahl-Schein + Eck-Funken bei selektierter Person
+        if selected:
+            glow_outer = _blend_hex(page_bg, acc, 0.34)
+            glow_inner = _blend_hex(page_bg, acc, 0.72)
+            self._create_rounded_rect(
+                left - 6.0, top - 6.0, right + 6.0, bottom + 6.0,
+                0.0 if sharp else card_r + 5.0,
+                fill="", outline=glow_outer, width=3.6, tags=tags,
+            )
+            self._create_rounded_rect(
+                left - 3.0, top - 3.0, right + 3.0, bottom + 3.0,
+                0.0 if sharp else card_r + 2.5,
+                fill="", outline=glow_inner, width=1.8, tags=tags,
+            )
+
+        # Zweistufiger weicher Schatten
         shadow = theme.get("box_shadow")
         if shadow:
-            sh_off = 4 if card_style in ("modern", "ornate") else 3
+            sh_off = 4.0 if card_style in ("modern", "ornate") else 3.0
+            soft_sh = _blend_hex(page_bg, str(shadow), 0.45)
             self._create_rounded_rect(
-                left + sh_off, top + sh_off, right + sh_off, bottom + sh_off,
+                left + sh_off + 1.5, top + sh_off + 1.5, right + sh_off + 1.5, bottom + sh_off + 1.5,
+                card_r, fill=soft_sh, outline="", tags=tags,
+            )
+            self._create_rounded_rect(
+                left + sh_off - 0.5, top + sh_off - 0.5, right + sh_off - 0.5, bottom + sh_off - 0.5,
                 card_r, fill=shadow, outline="", tags=tags,
             )
 
-        # Kartenkörper je nach card_style (mit weichen Ecken)
-        content_left = left + 8
+        # Kartenkörper je nach card_style (respektiert card_radius == 0.0!)
+        content_left = left + 8.0
         content_top_shift = 0.0
 
         if card_style == "modern":
             self._create_rounded_rect(
-                left, top, right, bottom, card_r, fill=fill, outline=outline, width=lw, tags=tags
+                left, top, right, bottom, card_r, fill=fill, outline=outline, width=lw, tags=card_tags
             )
-            # Oberer Farbstreifen (leicht eingerückt, damit runde Ecken sauber bleiben)
-            inset = max(4.0, card_r * 0.55)
+            if not is_dark:
+                self._create_rounded_rect(
+                    left + 1.6, top + 1.6, right - 1.6, bottom - 1.6,
+                    0.0 if sharp else max(1.0, card_r - 1.5),
+                    fill="", outline=_blend_hex(fill, "#fffdf9", 0.65), width=0.9, tags=tags,
+                )
+            inset = 2.0 if sharp else max(4.0, card_r * 0.55)
             self._create_rounded_rect(
-                left + inset, top + 2, right - inset, top + 7, 2.5,
+                left + inset, top + 2.0, right - inset, top + 7.0, 0.0 if sharp else 2.5,
                 fill=bar_color, outline="", tags=tags,
             )
-            content_left = left + 8
+            content_left = left + 8.0
             content_top_shift = 3.0
         elif card_style == "double_border":
             self._create_rounded_rect(
-                left, top, right, bottom, card_r, fill=fill, outline=outline, width=lw, tags=tags
+                left, top, right, bottom, card_r, fill=fill, outline=outline, width=lw, tags=card_tags
             )
             self._create_rounded_rect(
-                left + 4, top + 4, right - 4, bottom - 4, max(0.0, card_r - 3.0),
-                fill="", outline=theme["accent"], width=1.0, tags=tags,
+                left + 4.0, top + 4.0, right - 4.0, bottom - 4.0,
+                0.0 if sharp else max(0.0, card_r - 3.0),
+                fill="", outline=acc, width=1.0, tags=tags,
             )
             self._create_rounded_rect(
-                left + 6, top + 8, left + 10, bottom - 8, 2.0,
+                left + 6.0, top + 8.0, left + 10.0, bottom - 8.0, 0.0 if sharp else 2.0,
                 fill=bar_color, outline="", tags=tags,
             )
-            content_left = left + 14
+            content_left = left + 14.0
         elif card_style == "banner":
             self._create_rounded_rect(
-                left, top, right, bottom, card_r, fill=fill, outline=outline, width=lw, tags=tags
+                left, top, right, bottom, card_r, fill=fill, outline=outline, width=lw, tags=card_tags
             )
-            inset = max(4.0, card_r * 0.5)
+            if not is_dark:
+                self._create_rounded_rect(
+                    left + 1.6, top + 1.6, right - 1.6, bottom - 1.6,
+                    0.0 if sharp else max(1.0, card_r - 1.5),
+                    fill="", outline=_blend_hex(fill, "#fffdf9", 0.65), width=0.9, tags=tags,
+                )
+            inset = 2.0 if sharp else max(4.0, card_r * 0.5)
             self._create_rounded_rect(
-                left + inset, top + 2, right - inset, top + 13, 4.0,
+                left + inset, top + 2.0, right - inset, top + 13.0, 0.0 if sharp else 4.0,
                 fill=header_bg, outline="", tags=tags,
             )
             self._create_rounded_rect(
-                left + inset + 2, top + 2, right - inset - 2, top + 6, 2.0,
+                left + inset + 2.0, top + 2.0, right - inset - 2.0, top + 6.0, 0.0 if sharp else 2.0,
                 fill=bar_color, outline="", tags=tags,
             )
             self.canvas.create_line(
-                left + inset, top + 14, right - inset, top + 14, fill=bar_color, width=1.0, tags=tags
+                left + inset, top + 14.0, right - inset, top + 14.0, fill=bar_color, width=1.0, tags=tags
             )
-            content_left = left + 8
+            content_left = left + 8.0
             content_top_shift = 6.0
         elif card_style == "ornate":
             self._create_rounded_rect(
-                left, top, right, bottom, card_r, fill=fill, outline=outline, width=lw, tags=tags
+                left, top, right, bottom, card_r, fill=fill, outline=outline, width=lw, tags=card_tags
             )
             self._create_rounded_rect(
-                left + 4, top + 4, right - 4, bottom - 4, max(0.0, card_r - 3.0),
+                left + 4.0, top + 4.0, right - 4.0, bottom - 4.0,
+                0.0 if sharp else max(0.0, card_r - 3.0),
                 fill="", outline=theme["box_outline"], width=1.0, tags=tags,
             )
-            c_sz = 5
-            acc = theme["accent"]
-            for cx, cy_c in (
-                (left + 5, top + 5),
-                (right - 5 - c_sz, top + 5),
-                (left + 5, bottom - 5 - c_sz),
-                (right - 5 - c_sz, bottom - 5 - c_sz),
+            c_sz = 5.0
+            for cx_c, cy_c in (
+                (left + 5.0, top + 5.0),
+                (right - 5.0 - c_sz, top + 5.0),
+                (left + 5.0, bottom - 5.0 - c_sz),
+                (right - 5.0 - c_sz, bottom - 5.0 - c_sz),
             ):
                 self.canvas.create_oval(
-                    cx, cy_c, cx + c_sz, cy_c + c_sz, fill=acc, outline="", tags=tags
+                    cx_c, cy_c, cx_c + c_sz, cy_c + c_sz, fill=acc, outline="", tags=tags
                 )
-            content_left = left + 12
+            content_left = left + 12.0
         else:  # "classic"
             self._create_rounded_rect(
-                left, top, right, bottom, card_r, fill=fill, outline=outline, width=lw, tags=tags
+                left, top, right, bottom, card_r, fill=fill, outline=outline, width=lw, tags=card_tags
             )
-            v_inset = max(5.0, card_r * 0.6)
+            if not is_dark:
+                self._create_rounded_rect(
+                    left + 1.6, top + 1.6, right - 1.6, bottom - 1.6,
+                    0.0 if sharp else max(1.0, card_r - 1.5),
+                    fill="", outline=_blend_hex(fill, "#fffdf9", 0.65), width=0.9, tags=tags,
+                )
+            v_inset = 3.0 if sharp else max(5.0, card_r * 0.6)
             self._create_rounded_rect(
-                left + 3, top + v_inset, left + 8, bottom - v_inset, 2.5,
+                left + 3.0, top + v_inset, left + 8.0, bottom - v_inset, 0.0 if sharp else 2.5,
                 fill=bar_color, outline="", tags=tags,
             )
-            content_left = left + 13
+            content_left = left + 13.0
 
-        # Foto-Thumbnail ODER charmanter runder Pastell-Monogramm-Avatar
+        # Kreisförmiges Portrait-Medaillon ODER Doppelring-Pastell-Monogramm
         text_left = content_left
         cy = y + content_top_shift
         photo_drawn = False
         if p.photo and os.path.isfile(p.photo):
-            img = _load_tk_image(p.photo, 44, 44)
+            img = _load_circular_tk_image(p.photo, 46, border_color=bar_color, border_w=2)
             if img is not None:
                 self._photo_refs.append(img)
-                px = content_left + 21
+                px = content_left + 23.0
+                self.canvas.create_oval(
+                    px - 24.5, cy - 24.5, px + 24.5, cy + 24.5,
+                    fill=_blend_hex(fill, bar_color, 0.14), outline="", tags=tags,
+                )
                 self.canvas.create_image(px, cy, image=img, tags=tags)
-                text_left = content_left + 46
+                text_left = content_left + 49.0
                 photo_drawn = True
 
         if not photo_drawn:
-            av_r = 16.0
-            av_cx = content_left + av_r + 2.0
-            av_fill = theme.get("box_fill", "#ffffff") if not theme.get("is_dark") else header_bg
+            av_r = 15.5
+            av_cx = content_left + av_r + 3.0
+            av_halo = _blend_hex(fill, bar_color, 0.14)
+            av_ring = _blend_hex(fill, bar_color, 0.44)
+            av_fill = theme.get("box_fill", "#ffffff") if not is_dark else header_bg
+            self.canvas.create_oval(
+                av_cx - (av_r + 3.0), cy - (av_r + 3.0), av_cx + (av_r + 3.0), cy + (av_r + 3.0),
+                fill=av_halo, outline=av_ring, width=1.0, tags=tags,
+            )
             self.canvas.create_oval(
                 av_cx - av_r, cy - av_r, av_cx + av_r, cy + av_r,
                 fill=av_fill, outline=bar_color, width=1.8, tags=tags,
             )
+            init_col = theme["text"] if is_dark else bar_color
             self.canvas.create_text(
                 av_cx, cy, text=self._person_initials(p),
-                fill=bar_color, font=(UI_FONT, 9, "bold"), tags=tags,
+                fill=init_col, font=(UI_SERIF_FONT, 9, "bold"), tags=tags,
             )
-            text_left = content_left + av_r * 2.0 + 7.0
+            self.canvas.create_oval(
+                av_cx + av_r - 3.5, cy - av_r - 1.5, av_cx + av_r + 1.5, cy - av_r + 3.5,
+                fill=acc, outline=fill, width=1.0, tags=tags,
+            )
+            text_left = content_left + (av_r + 3.0) * 2.0 + 6.0
 
-        text_w = max(right - 8 - text_left, 40)
-        text_cx = text_left + text_w / 2
+        text_w = max(right - 8.0 - text_left, 40.0)
+        text_cx = text_left + text_w / 2.0
         name_sub = p.display_name_changes()
+        bplace = (getattr(p, "birth_place", "") or "").strip()
 
         if name_sub:
             self.canvas.create_text(
                 text_cx, cy - 17, text=p.full_name(), fill=theme["text"],
-                font=(UI_FONT, 9, "bold"), width=text_w, justify=tk.CENTER, tags=tags,
+                font=(UI_SERIF_FONT, 9, "bold"), width=text_w, justify=tk.CENTER, tags=tags,
             )
             self.canvas.create_text(
-                text_cx, cy + 2, text=name_sub, fill=theme["subtext"],
+                text_cx, cy + 1, text=name_sub, fill=theme["subtext"],
+                font=(UI_SERIF_FONT, 8, "italic"), width=text_w, justify=tk.CENTER, tags=tags,
+            )
+            self.canvas.create_text(
+                text_cx, cy + 18, text=p.life_span(), fill=theme["subtext"],
+                font=(UI_FONT, 8), width=text_w, justify=tk.CENTER, tags=tags,
+            )
+        elif bplace:
+            short_place = bplace if len(bplace) <= 18 else bplace[:17].rstrip() + "…"
+            self.canvas.create_text(
+                text_cx, cy - 15, text=p.full_name(), fill=theme["text"],
+                font=(UI_SERIF_FONT, 9, "bold"), width=text_w, justify=tk.CENTER, tags=tags,
+            )
+            self.canvas.create_text(
+                text_cx, cy + 4, text=p.life_span(), fill=theme["subtext"],
                 font=(UI_FONT, 8), width=text_w, justify=tk.CENTER, tags=tags,
             )
             self.canvas.create_text(
-                text_cx, cy + 19, text=p.life_span(), fill=theme["subtext"],
-                font=(UI_FONT, 8), width=text_w, justify=tk.CENTER, tags=tags,
+                text_cx, cy + 18, text=short_place, fill=theme["subtext"],
+                font=(UI_FONT, 7), width=text_w, justify=tk.CENTER, tags=tags,
             )
         else:
             self.canvas.create_text(
                 text_cx, cy - 10, text=p.full_name(), fill=theme["text"],
-                font=(UI_FONT, 9, "bold"), width=text_w, justify=tk.CENTER, tags=tags,
+                font=(UI_SERIF_FONT, 9, "bold"), width=text_w, justify=tk.CENTER, tags=tags,
             )
             self.canvas.create_text(
                 text_cx, cy + 13, text=p.life_span(), fill=theme["subtext"],
                 font=(UI_FONT, 8), width=text_w, justify=tk.CENTER, tags=tags,
             )
 
-    def set_status(self, msg: str) -> None:
-        self.status.configure(text=msg)
+        # Verspielte Story-Mikroabzeichen unten rechts (Vers ❝, Bilder 🖼, Notizen ✎)
+        badges: list[str] = []
+        has_verse = any(getattr(ev, "verse", "").strip() for ev in p.events) or any(
+            getattr(fam, "marriage_verse", "").strip() for fam in tree.partner_families(p.id)
+        )
+        has_imgs = any(getattr(ev, "images", None) for ev in p.events)
+        has_notes = bool((p.notes or "").strip())
+        if has_verse:
+            badges.append("❝")
+        if has_imgs:
+            badges.append("🖼")
+        if has_notes:
+            badges.append("✎")
+        if badges:
+            badge_txt = " ".join(badges)
+            bw = max(16.0, len(badges) * 11.0 + 6.0)
+            bh = 13.0
+            bx2 = right - 5.0
+            bx1 = bx2 - bw
+            by1 = bottom - bh * 0.65
+            by2 = bottom + bh * 0.35
+            b_fill = _blend_hex(str(theme.get("box_fill", "#fffdf7")), acc, 0.16)
+            self._create_rounded_rect(
+                bx1, by1, bx2, by2, 0.0 if sharp else 6.0,
+                fill=b_fill, outline=acc, width=0.9, tags=tags,
+            )
+            self.canvas.create_text(
+                (bx1 + bx2) / 2.0, (by1 + by2) / 2.0,
+                text=badge_txt, fill=theme["text"], font=(UI_FONT, 7), tags=tags,
+            )
+
+        if selected:
+            for sx, sy in ((left + 1, top + 1), (right - 1, top + 1), (left + 1, bottom - 1), (right - 1, bottom - 1)):
+                self.canvas.create_oval(sx - 3.0, sy - 3.0, sx + 3.0, sy + 3.0, fill=acc, outline="", tags=tags)
+                self.canvas.create_oval(sx - 1.2, sy - 1.2, sx + 1.2, sy + 1.2, fill="#fffdf7", outline="", tags=tags)
+
+    def set_status(self, msg: str, transient: bool = False) -> None:
+        if not transient:
+            self._base_status_text = msg
+        if hasattr(self, "status") and self.status.winfo_exists():
+            self.status.configure(text=msg)
 
 
 def main(initial_file: str | None = None) -> None:

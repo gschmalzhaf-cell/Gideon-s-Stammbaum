@@ -938,9 +938,246 @@ def _image_to_data_uri(photo_path: str) -> str | None:
     return f"data:{mime};base64,{encoded}"
 
 
+_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
+
+_VERSE_KIND_LABELS: dict[str, str] = {
+    "Taufe": "Taufspruch",
+    "Konfirmation": "Konfirmationsspruch",
+    "Hochzeit": "Trauspruch",
+    "Verlobung": "Verlobungsspruch",
+    "Geburt": "Geburtswunsch",
+    "Tod": "Gedenkvers",
+    "Lebensweisheit": "Lebensweisheit",
+    "Adoption": "Segenswort",
+    "Beruf": "Leitspruch",
+}
+
+
+def _hex_to_rgb(hex_color: str, fallback: tuple[int, int, int] = (128, 128, 128)) -> tuple[int, int, int]:
+    raw = (hex_color or "").strip().lstrip("#")
+    if len(raw) == 3 and re.fullmatch(r"[0-9a-fA-F]{3}", raw):
+        raw = "".join(ch * 2 for ch in raw)
+    if len(raw) == 6 and re.fullmatch(r"[0-9a-fA-F]{6}", raw):
+        return int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16)
+    return fallback
+
+
+def _blend_hex(c1: str, c2: str, t: float) -> str:
+    t = max(0.0, min(1.0, float(t)))
+    r1, g1, b1 = _hex_to_rgb(c1)
+    r2, g2, b2 = _hex_to_rgb(c2)
+    r = round(r1 + (r2 - r1) * t)
+    g = round(g1 + (g2 - g1) * t)
+    b = round(b1 + (b2 - b1) * t)
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _rgba(hex_color: str, alpha: float) -> str:
+    r, g, b = _hex_to_rgb(hex_color)
+    a = max(0.0, min(1.0, float(alpha)))
+    return f"rgba({r}, {g}, {b}, {a:.2f})"
+
+
+def _artwork_corner_svg(artwork: str, accent: str, ornament: str) -> str:
+    """Erzeugt ein leichtgewichtiges Inline-SVG-Eckornament passend zum Theme-Artwork."""
+    art = (artwork or "vintage").strip().lower()
+    acc = html.escape(accent or "#b08d57", quote=True)
+    orn = html.escape(ornament or "#dfd4bc", quote=True)
+
+    if art == "botanical":
+        body = (
+            f'<path d="M8,68 C16,44 36,22 66,10" fill="none" stroke="{acc}" stroke-width="1.6" stroke-linecap="round" opacity="0.72"/>'
+            f'<ellipse cx="22" cy="48" rx="9" ry="4.2" transform="rotate(-38 22 48)" fill="{orn}" stroke="{acc}" stroke-width="0.9"/>'
+            f'<ellipse cx="32" cy="30" rx="8.5" ry="4" transform="rotate(-12 32 30)" fill="{orn}" stroke="{acc}" stroke-width="0.9"/>'
+            f'<ellipse cx="44" cy="36" rx="8" ry="3.8" transform="rotate(34 44 36)" fill="{orn}" stroke="{acc}" stroke-width="0.9"/>'
+            f'<ellipse cx="52" cy="18" rx="7" ry="3.4" transform="rotate(-24 52 18)" fill="{orn}" stroke="{acc}" stroke-width="0.9"/>'
+            f'<circle cx="14" cy="58" r="2.2" fill="{acc}" opacity="0.8"/>'
+            f'<circle cx="64" cy="11" r="2.5" fill="{acc}" opacity="0.85"/>'
+            f'<circle cx="57" cy="26" r="1.8" fill="{acc}" opacity="0.65"/>'
+        )
+    elif art == "floral":
+        body = (
+            f'<path d="M10,66 Q22,38 56,14" fill="none" stroke="{acc}" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/>'
+            f'<ellipse cx="18" cy="52" rx="7.5" ry="3.4" transform="rotate(-48 18 52)" fill="{orn}" opacity="0.85"/>'
+            f'<ellipse cx="46" cy="20" rx="6.5" ry="3" transform="rotate(-18 46 20)" fill="{orn}" opacity="0.85"/>'
+            f'<g transform="translate(24,24)">'
+            f'<ellipse cx="0" cy="-9" rx="4.5" ry="7.2" fill="{orn}" stroke="{acc}" stroke-width="0.8" opacity="0.92"/>'
+            f'<ellipse cx="8.6" cy="-2.8" rx="4.5" ry="7.2" transform="rotate(72 8.6 -2.8)" fill="{orn}" stroke="{acc}" stroke-width="0.8" opacity="0.92"/>'
+            f'<ellipse cx="5.3" cy="7.3" rx="4.5" ry="7.2" transform="rotate(144 5.3 7.3)" fill="{orn}" stroke="{acc}" stroke-width="0.8" opacity="0.92"/>'
+            f'<ellipse cx="-5.3" cy="7.3" rx="4.5" ry="7.2" transform="rotate(216 -5.3 7.3)" fill="{orn}" stroke="{acc}" stroke-width="0.8" opacity="0.92"/>'
+            f'<ellipse cx="-8.6" cy="-2.8" rx="4.5" ry="7.2" transform="rotate(288 -8.6 -2.8)" fill="{orn}" stroke="{acc}" stroke-width="0.8" opacity="0.92"/>'
+            f'<circle cx="0" cy="0" r="3.6" fill="{acc}"/>'
+            f'</g>'
+            f'<circle cx="56" cy="14" r="3" fill="{orn}" stroke="{acc}" stroke-width="0.9"/>'
+            f'<circle cx="11" cy="64" r="2" fill="{acc}" opacity="0.7"/>'
+        )
+    elif art == "festlich":
+        body = (
+            f'<path d="M4,54 Q28,30 62,6" fill="none" stroke="{acc}" stroke-width="1.3" opacity="0.75"/>'
+            f'<polygon points="10,47 19,38 19,49" fill="{orn}" stroke="{acc}" stroke-width="0.8"/>'
+            f'<polygon points="23,35 33,26 32,38" fill="{acc}" opacity="0.82"/>'
+            f'<polygon points="37,23 48,15 45,27" fill="{orn}" stroke="{acc}" stroke-width="0.8"/>'
+            f'<path d="M18,16 L20,10 L22,16 L28,18 L22,20 L20,26 L18,20 L12,18 Z" fill="{acc}" opacity="0.82"/>'
+            f'<circle cx="56" cy="24" r="2.3" fill="{orn}"/>'
+            f'<circle cx="12" cy="64" r="2.2" fill="{acc}" opacity="0.7"/>'
+            f'<circle cx="42" cy="9" r="1.8" fill="{acc}" opacity="0.75"/>'
+        )
+    elif art == "watercolor":
+        body = (
+            f'<ellipse cx="26" cy="24" rx="22" ry="17" transform="rotate(-18 26 24)" fill="{orn}" opacity="0.48"/>'
+            f'<ellipse cx="44" cy="18" rx="15" ry="11" transform="rotate(14 44 18)" fill="{acc}" opacity="0.18"/>'
+            f'<ellipse cx="18" cy="44" rx="13" ry="16" transform="rotate(22 18 44)" fill="{acc}" opacity="0.15"/>'
+            f'<circle cx="28" cy="26" r="18" fill="none" stroke="{acc}" stroke-width="1.1" stroke-dasharray="2.5 3.5" opacity="0.55"/>'
+            f'<circle cx="54" cy="16" r="2.4" fill="{acc}" opacity="0.45"/>'
+            f'<circle cx="15" cy="58" r="2" fill="{orn}" opacity="0.75"/>'
+        )
+    elif art == "celestial":
+        body = (
+            f'<path d="M30,14 A12,12 0 1,0 38,34 A9.5,9.5 0 1,1 30,14 Z" fill="{acc}" opacity="0.88"/>'
+            f'<path d="M52,14 L53.6,18.4 L58,20 L53.6,21.6 L52,26 L50.4,21.6 L46,20 L50.4,18.4 Z" fill="{orn}"/>'
+            f'<path d="M15,46 L16.2,49.8 L20,51 L16.2,52.2 L15,56 L13.8,52.2 L10,51 L13.8,49.8 Z" fill="{acc}" opacity="0.82"/>'
+            f'<path d="M10,62 Q28,44 62,10" fill="none" stroke="{orn}" stroke-width="0.9" stroke-dasharray="2 3.5" opacity="0.65"/>'
+            f'<circle cx="42" cy="36" r="1.7" fill="{acc}" opacity="0.7"/>'
+            f'<circle cx="62" cy="26" r="1.4" fill="{orn}" opacity="0.85"/>'
+        )
+    elif art == "minimal":
+        body = (
+            f'<path d="M10,56 L10,10 L56,10" fill="none" stroke="{acc}" stroke-width="2" stroke-linecap="square"/>'
+            f'<path d="M18,46 L18,18 L46,18" fill="none" stroke="{orn}" stroke-width="1.2" stroke-linecap="square"/>'
+            f'<rect x="24" y="24" width="6" height="6" fill="{acc}" opacity="0.75"/>'
+        )
+    else:
+        # vintage
+        body = (
+            f'<path d="M8,64 L8,14 Q8,8 14,8 L64,8" fill="none" stroke="{acc}" stroke-width="1.5" opacity="0.85"/>'
+            f'<path d="M14,56 L14,18 Q14,14 18,14 L56,14" fill="none" stroke="{orn}" stroke-width="1.1"/>'
+            f'<path d="M14,34 C22,34 22,22 34,14" fill="none" stroke="{acc}" stroke-width="1.1" opacity="0.75"/>'
+            f'<circle cx="18" cy="18" r="5.5" fill="{orn}" stroke="{acc}" stroke-width="1.1"/>'
+            f'<circle cx="18" cy="18" r="2" fill="{acc}"/>'
+            f'<circle cx="58" cy="14" r="1.8" fill="{acc}" opacity="0.7"/>'
+            f'<circle cx="14" cy="58" r="1.8" fill="{acc}" opacity="0.7"/>'
+        )
+
+    return (
+        '<svg class="corner-svg" viewBox="0 0 76 76" width="76" height="76" '
+        'aria-hidden="true" focusable="false">'
+        f"{body}</svg>"
+    )
+
+
 def _person_initials(person: Person) -> str:
     parts = [s[0].upper() for s in (person.given_names.split()[:1] + person.effective_surname().split()[:1]) if s]
     return "".join(parts) or "?"
+
+
+def _person_short_name(person: Person) -> str:
+    return person.given_names.strip() or person.full_name()
+
+
+def _gender_palette(person: Person, theme: dict[str, Any]) -> tuple[str, str]:
+    if person.gender == "m":
+        return str(theme["male_bar"]), str(theme["male"])
+    if person.gender == "f":
+        return str(theme["female_bar"]), str(theme["female"])
+    return str(theme["diverse_bar"]), str(theme["diverse"])
+
+
+def _verse_kind_label(kind: str) -> str:
+    cleaned = (kind or "").strip()
+    if cleaned in _VERSE_KIND_LABELS:
+        return _VERSE_KIND_LABELS[cleaned]
+    return cleaned or "Spruch"
+
+
+def _collect_family_verses(
+    fam: Family,
+    partners: list[Person],
+    children: list[Person],
+    marriage_verse: str,
+) -> list[dict[str, str]]:
+    """Sammelt Sprüche/Verse aus Familien-, Partner- und Kinder-Ereignissen (dedupliziert)."""
+    items: list[dict[str, str]] = []
+    seen_verses: set[str] = set()
+    if marriage_verse.strip():
+        seen_verses.add(marriage_verse.strip())
+
+    def _add_ev_verses(events: list[Event], owner_label: str) -> None:
+        for ev in events:
+            v_txt = str(getattr(ev, "verse", "") or "").strip()
+            if not v_txt or v_txt in seen_verses:
+                continue
+            seen_verses.add(v_txt)
+            kind_lbl = _verse_kind_label(ev.kind)
+            parts = [kind_lbl]
+            if owner_label:
+                parts.append(owner_label)
+            label = " · ".join(parts)
+            if ev.date:
+                label += f" ({ev.date})"
+            items.append({"label": label, "verse": v_txt})
+
+    _add_ev_verses(getattr(fam, "events", []), "")
+    for p in partners:
+        _add_ev_verses(getattr(p, "events", []), _person_short_name(p))
+    for c in children:
+        _add_ev_verses(getattr(c, "events", []), _person_short_name(c))
+    return items
+
+
+def _collect_family_photos(
+    fam: Family,
+    partners: list[Person],
+    children: list[Person],
+) -> list[dict[str, str]]:
+    """Sammelt lesbare Ereignis- und Dokumentbilder für eine Familienseite (dedupliziert)."""
+    photos: list[dict[str, str]] = []
+    seen_paths: set[str] = set()
+    seen_uris: set[str] = set()
+
+    def _add_photo(raw_path: str, caption: str) -> None:
+        raw_clean = str(raw_path or "").strip()
+        if not raw_clean:
+            return
+        p_obj = Path(raw_clean)
+        try:
+            norm_key = str(p_obj.resolve()) if p_obj.exists() else raw_clean
+        except OSError:
+            norm_key = raw_clean
+        if norm_key in seen_paths:
+            return
+        uri = _image_to_data_uri(raw_clean)
+        if not uri or uri in seen_uris:
+            return
+        seen_paths.add(norm_key)
+        seen_uris.add(uri)
+        photos.append({
+            "uri": uri,
+            "caption": caption or p_obj.stem,
+            "alt": caption or p_obj.name,
+        })
+
+    for ev in getattr(fam, "events", []):
+        cap = ev.kind + (f" ({ev.date})" if ev.date else "")
+        for img_path in getattr(ev, "images", []):
+            _add_photo(str(img_path), cap)
+
+    for person in partners + children:
+        who = _person_short_name(person)
+        for ev in getattr(person, "events", []):
+            cap = f"{who} · {ev.kind}" + (f" ({ev.date})" if ev.date else "")
+            for img_path in getattr(ev, "images", []):
+                _add_photo(str(img_path), cap)
+        for doc_path in getattr(person, "documents", []):
+            doc_str = str(doc_path or "").strip()
+            if not doc_str:
+                continue
+            if Path(doc_str).suffix.lower() not in _IMAGE_EXTS:
+                continue
+            stem = Path(doc_str).stem.replace("_", " ").replace("-", " ").strip()
+            cap = f"{who} · {stem}" if stem else who
+            _add_photo(doc_str, cap)
+
+    return photos
 
 
 def _sorted_persons(tree: FamilyTree) -> list[Person]:
@@ -962,6 +1199,7 @@ def _collect_timeline(tree: FamilyTree) -> list[dict[str, str]]:
                 "title": p.full_name(),
                 "place": p.birth_place,
                 "note": p.display_name_changes(),
+                "verse": "",
                 "anchor": f"#person-{p.id}",
             })
         if p.death_date:
@@ -972,10 +1210,12 @@ def _collect_timeline(tree: FamilyTree) -> list[dict[str, str]]:
                 "title": p.full_name(),
                 "place": p.death_place,
                 "note": "",
+                "verse": "",
                 "anchor": f"#person-{p.id}",
             })
         for ev in p.events:
-            if ev.date or ev.place or ev.note:
+            ev_verse = str(getattr(ev, "verse", "") or "").strip()
+            if ev.date or ev.place or ev.note or ev_verse:
                 entries.append({
                     "sort_key": date_sort_key(ev.date),
                     "date": ev.date or "o. Datum",
@@ -983,6 +1223,7 @@ def _collect_timeline(tree: FamilyTree) -> list[dict[str, str]]:
                     "title": p.full_name(),
                     "place": ev.place,
                     "note": ev.note,
+                    "verse": ev_verse,
                     "anchor": f"#person-{p.id}",
                 })
 
@@ -997,6 +1238,7 @@ def _collect_timeline(tree: FamilyTree) -> list[dict[str, str]]:
                 "title": couple_label,
                 "place": fam.marriage_place,
                 "note": "",
+                "verse": str(getattr(fam, "marriage_verse", "") or "").strip(),
                 "anchor": f"#family-{fam.id}",
             })
         if fam.divorce_date:
@@ -1007,10 +1249,12 @@ def _collect_timeline(tree: FamilyTree) -> list[dict[str, str]]:
                 "title": couple_label,
                 "place": fam.divorce_place,
                 "note": "",
+                "verse": "",
                 "anchor": f"#family-{fam.id}",
             })
         for ev in fam.events:
-            if ev.date or ev.place or ev.note:
+            ev_verse = str(getattr(ev, "verse", "") or "").strip()
+            if ev.date or ev.place or ev.note or ev_verse:
                 entries.append({
                     "sort_key": date_sort_key(ev.date),
                     "date": ev.date or "o. Datum",
@@ -1018,6 +1262,7 @@ def _collect_timeline(tree: FamilyTree) -> list[dict[str, str]]:
                     "title": couple_label,
                     "place": ev.place,
                     "note": ev.note,
+                    "verse": ev_verse,
                     "anchor": f"#family-{fam.id}",
                 })
 
@@ -1364,6 +1609,21 @@ def _offline_overview_html(
     return "\n".join(blocks)
 
 
+def _timeline_kind_class(kind: str) -> str:
+    low = (kind or "").strip().lower()
+    if low == "geburt":
+        return "tl-kind-birth"
+    if low == "tod":
+        return "tl-kind-death"
+    if low in ("hochzeit", "verlobung"):
+        return "tl-kind-wedding"
+    if low in ("taufe", "konfirmation", "adoption"):
+        return "tl-kind-sacrament"
+    if low == "scheidung":
+        return "tl-kind-divorce"
+    return "tl-kind-life"
+
+
 def generate_chronicle_html(
     tree: FamilyTree,
     path: str | Path,
@@ -1375,6 +1635,11 @@ def generate_chronicle_html(
 ) -> Path:
     """Erzeugt eine druckfertige, eigenständige HTML-Familienchronik im gewählten Theme."""
     sub = tree.subtree(focus_id, view) if (focus_id and view != "all") else tree
+    if sub is not tree:
+        for fid, sub_fam in sub.families.items():
+            orig_fam = tree.families.get(fid)
+            if orig_fam is not None and not getattr(sub_fam, "marriage_verse", "") and getattr(orig_fam, "marriage_verse", ""):
+                sub_fam.marriage_verse = orig_fam.marriage_verse
     theme = get_theme(theme_name)
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1419,6 +1684,34 @@ def generate_chronicle_html(
     today_str = date.today().strftime("%d.%m.%Y")
     year_span = f"{min(years)} – {max(years)}" if years and min(years) != max(years) else (str(years[0]) if years else "–")
 
+    # Theme-Details, Ecken-Artwork, Monogramm-Siegel & Motto
+    card_radius = float(theme.get("card_radius", 8.0))
+    is_sharp = card_radius <= 0.0
+    is_dark = bool(theme.get("is_dark", False))
+    artwork = str(theme.get("artwork", "vintage") or "vintage").strip().lower()
+    accent = str(theme.get("accent", "#b08d57"))
+    ornament = str(theme.get("ornament_color", accent))
+    corner_svg = _artwork_corner_svg(artwork, accent, ornament)
+
+    seal_text = str(theme.get("monogram") or "").strip()
+    if not seal_text:
+        if patriarch is not None and matriarch is not None:
+            p_init = (_person_short_name(patriarch)[:1] or "F").upper()
+            m_init = (_person_short_name(matriarch)[:1] or "C").upper()
+            seal_text = f"{p_init}&{m_init}"
+        elif patriarch is not None and top_surnames:
+            seal_text = f"{_person_short_name(patriarch)[:1]}{top_surnames[0][:1]}".upper()
+        elif top_surnames:
+            seal_text = top_surnames[0][:2].upper()
+        else:
+            seal_text = "FC"
+    motto_text = str(theme.get("motto") or "").strip()
+    motto_html = (
+        f'<div class="cover-motto">&#x275D; {html.escape(motto_text)} &#x275E;</div>'
+        if motto_text
+        else ""
+    )
+
     # Vorwort / KI-Chronik
     ai_used = False
     narrative_html = ""
@@ -1435,6 +1728,49 @@ def generate_chronicle_html(
         partners = [sub.persons[pid] for pid in fam.partner_ids if pid in sub.persons]
         children = [sub.persons[cid] for cid in sub.sorted_child_ids(fam) if cid in sub.persons]
         rel_label = _relation_label(fam)
+        rel_type = str(getattr(fam, "relation_type", "married") or "married").lower()
+
+        if rel_type in ("divorced", "separated") or fam.divorce_date:
+            crest_sym = "⚮"
+        elif rel_type in ("unmarried", "partnership"):
+            crest_sym = "♥"
+        else:
+            crest_sym = "⚭"
+
+        partner_crest_parts: list[str] = []
+        for p_idx, partner in enumerate(partners):
+            if p_idx > 0:
+                partner_crest_parts.append(
+                    f'<span class="couple-crest" title="{html.escape(rel_label)}" aria-hidden="true">{crest_sym}</span>'
+                )
+            p_bar, p_tint = _gender_palette(partner, theme)
+            p_uri = _image_to_data_uri(partner.photo)
+            if p_uri:
+                partner_crest_parts.append(
+                    f'<a class="fam-avatar-ring" href="#person-{html.escape(partner.id)}" '
+                    f'style="--ring-color:{p_bar};--tint-color:{p_tint};" title="{html.escape(partner.full_name())}">'
+                    f'<img class="fam-avatar-img" src="{p_uri}" alt="{html.escape(partner.full_name())}">'
+                    f'</a>'
+                )
+            else:
+                partner_crest_parts.append(
+                    f'<a class="fam-avatar-ring" href="#person-{html.escape(partner.id)}" '
+                    f'style="--ring-color:{p_bar};--tint-color:{p_tint};" title="{html.escape(partner.full_name())}">'
+                    f'<span class="fam-avatar-monogram" style="background:{p_tint};color:{p_bar};">'
+                    f'{html.escape(_person_initials(partner))}</span>'
+                    f'</a>'
+                )
+
+        if len(partners) == 1:
+            partner_crest_parts.append(
+                f'<span class="couple-crest couple-crest-solo" title="{html.escape(rel_label)}" aria-hidden="true">{crest_sym}</span>'
+            )
+
+        crest_group_html = (
+            f'<div class="family-crest-group">{"".join(partner_crest_parts)}</div>'
+            if partner_crest_parts
+            else ""
+        )
 
         partner_links = " &amp; ".join(
             f'<a href="#person-{html.escape(p.id)}">{html.escape(p.full_name())}</a>'
@@ -1463,13 +1799,16 @@ def generate_chronicle_html(
         if children:
             child_items_list: list[str] = []
             for c in children:
+                c_bar, c_tint = _gender_palette(c, theme)
                 twin_badge = (
                     f' <span class="twin-badge">{html.escape(twin_label_by_cid[c.id])}</span>'
                     if c.id in twin_label_by_cid
                     else ""
                 )
                 child_items_list.append(
-                    f'<li><a href="#person-{html.escape(c.id)}">{html.escape(c.full_name())}</a>'
+                    f'<li>'
+                    f'<span class="child-dot" style="background:{c_tint};border-color:{c_bar};" aria-hidden="true"></span>'
+                    f'<a href="#person-{html.escape(c.id)}">{html.escape(c.full_name())}</a>'
                     f'{twin_badge}'
                     f' <span class="muted">({html.escape(c.life_span())})</span></li>'
                 )
@@ -1483,49 +1822,88 @@ def generate_chronicle_html(
 
         marriage_verse = getattr(fam, "marriage_verse", "").strip()
         fam_verse_html = (
-            f'<blockquote class="fam-verse">❝ {html.escape(marriage_verse)}</blockquote>'
+            f'<blockquote class="fam-verse">'
+            f'<span class="verse-kicker">Trauvers</span>'
+            f'<div class="verse-scroll-body"><span class="verse-flourish" aria-hidden="true">❝</span>'
+            f'<span>{html.escape(marriage_verse)}</span></div>'
+            f'</blockquote>'
             if marriage_verse
             else ""
         )
 
+        fam_verses = _collect_family_verses(fam, partners, children, marriage_verse)
+        fam_verses_html = ""
+        if fam_verses:
+            keepsake_cards = "".join(
+                f'<div class="verse-keepsake">'
+                f'<div class="verse-keepsake-label">{html.escape(item["label"])}</div>'
+                f'<blockquote class="verse-keepsake-quote">❝ {html.escape(item["verse"])}</blockquote>'
+                f'</div>'
+                for item in fam_verses
+            )
+            fam_verses_html = (
+                f'<div class="family-verses-gallery">'
+                f'<div class="gallery-heading">Sprüche &amp; Lebensworte</div>'
+                f'<div class="verse-keepsake-grid">{keepsake_cards}</div>'
+                f'</div>'
+            )
+
+        fam_photos = _collect_family_photos(fam, partners, children)
+        fam_photos_html = ""
+        if fam_photos:
+            polaroids = "".join(
+                f'<figure class="polaroid">'
+                f'<img class="polaroid-img" src="{ph["uri"]}" alt="{html.escape(ph["alt"])}" loading="lazy">'
+                f'<figcaption class="polaroid-cap">{html.escape(ph["caption"])}</figcaption>'
+                f'</figure>'
+                for ph in fam_photos
+            )
+            fam_photos_html = (
+                f'<div class="family-photo-gallery">'
+                f'<div class="gallery-heading">Erinnerungsfotos &amp; Dokumente</div>'
+                f'<div class="polaroid-strip">{polaroids}</div>'
+                f'</div>'
+            )
+
         family_cards_html.append(
             f'<article class="family-card" id="family-{html.escape(fam.id)}">'
             f'<div class="family-header">'
+            f'{crest_group_html}'
+            f'<div class="family-heading">'
             f'<span class="family-num">Familie {idx}</span>'
             f'<h3>{partner_links}</h3>'
-            f'</div>'
             f'<div class="family-meta">{"".join(meta_bits)}</div>'
+            f'</div>'
+            f'</div>'
             f'{fam_verse_html}'
             f'{children_html}'
             f'{fam_note_html}'
+            f'{fam_verses_html}'
+            f'{fam_photos_html}'
             f'</article>'
         )
 
     # Personenkarten bauen (Patriarch & Matriarchin / direkte Hauptlinie zuerst)
     person_cards_html: list[str] = []
     for p in persons_sorted:
-        if p.gender == "m":
-            bar_color = theme["male_bar"]
-            tint_color = theme["male"]
-        elif p.gender == "f":
-            bar_color = theme["female_bar"]
-            tint_color = theme["female"]
-        else:
-            bar_color = theme["diverse_bar"]
-            tint_color = theme["diverse"]
+        bar_color, tint_color = _gender_palette(p, theme)
 
         photo_uri = _image_to_data_uri(p.photo)
         if photo_uri:
-            avatar_html = (
+            avatar_inner = (
                 f'<img class="avatar-img" src="{photo_uri}" '
                 f'alt="{html.escape(p.full_name())}">'
             )
         else:
-            avatar_html = (
+            avatar_inner = (
                 f'<div class="avatar-monogram" style="background:{tint_color};'
-                f'border-color:{bar_color};color:{bar_color};">'
+                f'color:{bar_color};">'
                 f'{html.escape(_person_initials(p))}</div>'
             )
+        avatar_html = (
+            f'<div class="avatar-ring" style="--ring-color:{bar_color};--tint-color:{tint_color};">'
+            f'{avatar_inner}</div>'
+        )
 
         name_changes = p.display_name_changes()
         birth_name_line = (
@@ -1552,39 +1930,33 @@ def generate_chronicle_html(
             f'{html.escape(GENDER_LABELS.get(p.gender, p.gender))}</div>'
         )
 
-        # Verwandtschaftsübersicht pro Person
+        # Verwandtschaftsübersicht pro Person als pastellfarbene Chips
+        def _rel_chips(people_list: list[Person]) -> str:
+            chips: list[str] = []
+            for rel_p in people_list:
+                r_cls = "rel-chip-m" if rel_p.gender == "m" else ("rel-chip-f" if rel_p.gender == "f" else "rel-chip-d")
+                chips.append(
+                    f'<a class="rel-chip {r_cls}" href="#person-{html.escape(rel_p.id)}">'
+                    f'{html.escape(rel_p.full_name())}</a>'
+                )
+            return "".join(chips)
+
         rel_rows: list[str] = []
         parents = sub.parents(p.id)
         if parents:
-            links = ", ".join(
-                f'<a href="#person-{html.escape(x.id)}">{html.escape(x.full_name())}</a>'
-                for x in parents
-            )
-            rel_rows.append(f'<div><span class="fact-label">Eltern:</span> {links}</div>')
+            rel_rows.append(f'<div class="rel-row"><span class="fact-label">Eltern:</span><span class="rel-chips">{_rel_chips(parents)}</span></div>')
 
         if twins:
-            links = ", ".join(
-                f'<a href="#person-{html.escape(x.id)}">{html.escape(x.full_name())}</a>'
-                for x in twins
-            )
             rel_lbl = "Zwilling:" if len(twins) == 1 else "Mehrlinge:"
-            rel_rows.append(f'<div><span class="fact-label">{rel_lbl}</span> {links}</div>')
+            rel_rows.append(f'<div class="rel-row"><span class="fact-label">{rel_lbl}</span><span class="rel-chips">{_rel_chips(twins)}</span></div>')
 
         spouses = sub.spouses(p.id)
         if spouses:
-            links = ", ".join(
-                f'<a href="#person-{html.escape(x.id)}">{html.escape(x.full_name())}</a>'
-                for x in spouses
-            )
-            rel_rows.append(f'<div><span class="fact-label">Partner:</span> {links}</div>')
+            rel_rows.append(f'<div class="rel-row"><span class="fact-label">Partner:</span><span class="rel-chips">{_rel_chips(spouses)}</span></div>')
 
         children = _sorted_children_of_person(sub, p.id)
         if children:
-            links = ", ".join(
-                f'<a href="#person-{html.escape(x.id)}">{html.escape(x.full_name())}</a>'
-                for x in children
-            )
-            rel_rows.append(f'<div><span class="fact-label">Kinder:</span> {links}</div>')
+            rel_rows.append(f'<div class="rel-row"><span class="fact-label">Kinder:</span><span class="rel-chips">{_rel_chips(children)}</span></div>')
 
         events_html = ""
         if p.events:
@@ -1601,14 +1973,25 @@ def generate_chronicle_html(
                 ev_html = f"<li>{line}"
                 verse = getattr(ev, "verse", "").strip()
                 if verse:
-                    ev_html += f'<blockquote class="ev-verse">❝ {html.escape(verse)}</blockquote>'
+                    ev_html += (
+                        f'<blockquote class="ev-verse">'
+                        f'<span class="verse-flourish" aria-hidden="true">❝</span>'
+                        f'<span>{html.escape(verse)}</span></blockquote>'
+                    )
                 imgs = [str(x) for x in getattr(ev, "images", []) if str(x).strip()]
                 if imgs:
                     thumbs = []
-                    for img_path in imgs:
+                    ev_cap = ev.kind + (f" ({ev.date})" if ev.date else "")
+                    for img_idx, img_path in enumerate(imgs, start=1):
                         uri = _image_to_data_uri(img_path)
                         if uri:
-                            thumbs.append(f'<img class="ev-img" src="{uri}" alt="{html.escape(os.path.basename(img_path))}" loading="lazy">')
+                            cap_txt = ev_cap if len(imgs) == 1 else f"{ev_cap} #{img_idx}"
+                            thumbs.append(
+                                f'<figure class="polaroid polaroid-mini">'
+                                f'<img class="ev-img" src="{uri}" alt="{html.escape(os.path.basename(img_path))}" loading="lazy">'
+                                f'<figcaption class="polaroid-cap">{html.escape(cap_txt)}</figcaption>'
+                                f'</figure>'
+                            )
                     if thumbs:
                         ev_html += f'<div class="ev-images">{"".join(thumbs)}</div>'
                 ev_html += "</li>"
@@ -1643,15 +2026,19 @@ def generate_chronicle_html(
     for entry in timeline:
         place_bit = f' <span class="tl-place">· {html.escape(entry["place"])}</span>' if entry["place"] else ""
         note_bit = f'<div class="tl-note">{html.escape(entry["note"])}</div>' if entry["note"] else ""
+        verse_val = entry.get("verse", "").strip()
+        verse_bit = f'<blockquote class="tl-verse">❝ {html.escape(verse_val)}</blockquote>' if verse_val else ""
+        kind_cls = _timeline_kind_class(entry["kind"])
         timeline_rows_html.append(
             f'<div class="tl-item">'
             f'<div class="tl-date">{html.escape(entry["date"])}</div>'
-            f'<div class="tl-dot"></div>'
+            f'<div class="tl-track" aria-hidden="true"><span class="tl-dot"></span></div>'
             f'<div class="tl-body">'
-            f'<span class="tl-kind">{html.escape(entry["kind"])}</span> '
+            f'<span class="tl-kind {kind_cls}">{html.escape(entry["kind"])}</span> '
             f'<a href="{html.escape(entry["anchor"])}"><strong>{html.escape(entry["title"])}</strong></a>'
             f'{place_bit}'
             f'{note_bit}'
+            f'{verse_bit}'
             f'</div>'
             f'</div>'
         )
@@ -1659,6 +2046,81 @@ def generate_chronicle_html(
     ai_badge_html = (
         '<span class="ai-badge">Mit KI-Erzähltext erstellt</span>'
         if ai_used
+        else ""
+    )
+
+    # Harmonische Pastell-/Aquarell-Verläufe abgestimmt auf Light/Dark & Eckenradius
+    frame_radius = "0px" if is_sharp else f"{max(card_radius + 4.0, 14.0):.1f}px"
+    inner_radius = "0px" if is_sharp else f"{max(card_radius, 9.0):.1f}px"
+    chip_radius = "0px" if is_sharp else "999px"
+    polaroid_radius = "0px" if is_sharp else "5px"
+    quote_radius = "0px" if is_sharp else "0 10px 10px 0"
+    stitch_style = "solid" if is_sharp else "dashed"
+    stitch_width = "1px" if is_sharp else "1.5px"
+
+    if is_dark:
+        wash_1 = _rgba(theme["male_bar"], 0.14)
+        wash_2 = _rgba(theme["female_bar"], 0.12)
+        wash_3 = _rgba(accent, 0.10)
+        wash_4 = _rgba(ornament, 0.14)
+        paper_dot = "rgba(255, 255, 255, 0.035)"
+        toolbar_bg = _rgba(theme["box_fill"], 0.90)
+        cover_wash = _rgba(accent, 0.08)
+        verse_scroll_bg = _blend_hex(theme["box_fill"], accent, 0.10)
+        keepsake_bg = _blend_hex(theme["box_fill"], theme["diverse"], 0.45)
+        polaroid_bg = "#f7f3ea"
+        polaroid_border = "#dfd6c5"
+        polaroid_ink = "#4a4035"
+        stat_1_bg = _blend_hex(theme["box_fill"], theme["male"], 0.55)
+        stat_2_bg = _blend_hex(theme["box_fill"], theme["female"], 0.55)
+        stat_3_bg = _blend_hex(theme["box_fill"], theme["diverse"], 0.55)
+        stat_4_bg = _blend_hex(theme["box_fill"], theme.get("header_bg", ornament), 0.65)
+        tl_birth_bg = _blend_hex(theme["box_fill"], theme["male"], 0.65)
+        tl_wedding_bg = _blend_hex(theme["box_fill"], theme["female"], 0.65)
+        tl_sacrament_bg = _blend_hex(theme["box_fill"], theme["diverse"], 0.65)
+        tl_death_bg = _blend_hex(theme["box_fill"], theme["box_shadow"], 0.60)
+        tl_divorce_bg = _blend_hex(theme["box_fill"], theme.get("couple_divorced", accent), 0.25)
+    else:
+        wash_1 = _rgba(theme["female"], 0.44)
+        wash_2 = _rgba(theme["male"], 0.40)
+        wash_3 = _rgba(ornament, 0.34)
+        wash_4 = _rgba(accent, 0.10)
+        paper_dot = _rgba(theme["line"], 0.06)
+        toolbar_bg = _rgba(theme["box_fill"], 0.92)
+        cover_wash = _rgba(theme.get("header_bg", ornament), 0.42)
+        verse_scroll_bg = _blend_hex(theme["box_fill"], theme.get("header_bg", theme["bg"]), 0.72)
+        keepsake_bg = _blend_hex(theme["box_fill"], theme["diverse"], 0.48)
+        polaroid_bg = "#fffdf9"
+        polaroid_border = _blend_hex(polaroid_bg, theme["box_outline"], 0.20)
+        polaroid_ink = theme["subtext"]
+        stat_1_bg = _blend_hex(theme["box_fill"], theme["male"], 0.58)
+        stat_2_bg = _blend_hex(theme["box_fill"], theme["female"], 0.58)
+        stat_3_bg = _blend_hex(theme["box_fill"], theme["diverse"], 0.58)
+        stat_4_bg = _blend_hex(theme["box_fill"], theme.get("header_bg", ornament), 0.72)
+        tl_birth_bg = theme["male"]
+        tl_wedding_bg = theme["female"]
+        tl_sacrament_bg = theme["diverse"]
+        tl_death_bg = theme.get("header_bg", theme["bg"])
+        tl_divorce_bg = _blend_hex(theme["box_fill"], theme.get("couple_divorced", accent), 0.16)
+
+    stem_line = _rgba(accent, 0.45)
+
+    dark_print_override = (
+        """
+      :root {
+        --bg: #ffffff;
+        --box-fill: #faf9f6;
+        --box-outline: #4a5568;
+        --box-shadow: #d8dee6;
+        --text: #1c222b;
+        --subtext: #4c5666;
+        --line: #7f8b9c;
+        --accent: #2b5b84;
+        --male: #e8f1fa;
+        --female: #faebf0;
+        --diverse: #efebf8;
+      }"""
+        if is_dark
         else ""
     )
 
@@ -1680,11 +2142,16 @@ def generate_chronicle_html(
       --text: {theme["text"]};
       --subtext: {theme["subtext"]};
       --line: {theme["line"]};
-      --accent: {theme["accent"]};
+      --accent: {accent};
       --male: {theme["male"]};
       --female: {theme["female"]};
       --diverse: {theme["diverse"]};
-      --card-radius: {float(theme.get("card_radius", 8.0)):.1f}px;
+      --card-radius: {card_radius:.1f}px;
+      --frame-radius: {frame_radius};
+      --inner-radius: {inner_radius};
+      --chip-radius: {chip_radius};
+      --polaroid-radius: {polaroid_radius};
+      --quote-radius: {quote_radius};
     }}
 
     * {{
@@ -1698,7 +2165,15 @@ def generate_chronicle_html(
     body {{
       margin: 0;
       padding: 0;
-      background: var(--bg);
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(ellipse 68% 46% at 10% 8%, {wash_1}, transparent 68%),
+        radial-gradient(ellipse 62% 48% at 92% 14%, {wash_2}, transparent 68%),
+        radial-gradient(ellipse 70% 52% at 18% 88%, {wash_3}, transparent 72%),
+        radial-gradient(ellipse 58% 45% at 86% 86%, {wash_4}, transparent 70%),
+        radial-gradient(circle at 1px 1px, {paper_dot} 1px, transparent 0);
+      background-size: 100% 100%, 100% 100%, 100% 100%, 100% 100%, 24px 24px;
+      background-attachment: fixed;
       color: var(--text);
       font-family: "Crimson Pro", Georgia, "Palatino Linotype", "Book Antiqua", "Times New Roman", serif;
       line-height: 1.65;
@@ -1709,7 +2184,8 @@ def generate_chronicle_html(
       font-family: "Bodoni Moda", "Crimson Pro", Georgia, serif;
     }}
 
-    .lifespan, .badge, .meta-item, .cover-meta, .tl-date, .fam-num, .cover-kicker, .label-mono {{
+    .lifespan, .badge, .meta-item, .cover-meta, .tl-date, .fam-num, .cover-kicker,
+    .label-mono, .verse-kicker, .verse-keepsake-label, .gallery-heading {{
       font-family: "Spline Sans Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
       font-variant-numeric: tabular-nums;
     }}
@@ -1723,117 +2199,256 @@ def generate_chronicle_html(
     }}
 
     .book {{
-      max-width: 960px;
+      max-width: 980px;
       margin: 0 auto;
-      padding: 32px 24px 64px;
+      padding: 24px 24px 64px;
     }}
 
-    /* Titelseite */
+    /* Schwebende Lese- und Druckleiste */
+    .book-toolbar {{
+      position: sticky;
+      top: 12px;
+      z-index: 30;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 10px 16px;
+      margin-bottom: 24px;
+      background: {toolbar_bg};
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid var(--box-shadow);
+      border-radius: var(--chip-radius);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+    }}
+    .toolbar-links {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }}
+    .toolbar-pill {{
+      display: inline-block;
+      padding: 5px 13px;
+      border-radius: var(--chip-radius);
+      font-family: "Spline Sans Mono", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 0.78rem;
+      font-weight: 500;
+      color: var(--text);
+      background: var(--bg);
+      border: 1px solid var(--box-shadow);
+      transition: transform 0.15s ease, border-color 0.15s ease;
+    }}
+    .toolbar-pill:hover {{
+      text-decoration: none;
+      border-color: var(--accent);
+      color: var(--accent);
+      transform: translateY(-1px);
+    }}
+    .toolbar-print {{
+      cursor: pointer;
+      border: 1px solid var(--accent);
+      background: var(--accent);
+      color: {theme.get("ui_accent_fg", "#ffffff")};
+      padding: 6px 15px;
+      border-radius: var(--chip-radius);
+      font-family: "Spline Sans Mono", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      transition: transform 0.15s ease, opacity 0.15s ease;
+    }}
+    .toolbar-print:hover {{
+      opacity: 0.92;
+      transform: translateY(-1px);
+    }}
+
+    /* Titelseite (Erbstück-Einband) */
     .cover {{
-      background: var(--box-fill);
+      background:
+        radial-gradient(ellipse 80% 60% at 50% 0%, {cover_wash}, transparent 75%),
+        var(--box-fill);
       border: 2px solid var(--box-outline);
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.08);
-      border-radius: 10px;
-      padding: 64px 48px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.09);
+      border-radius: var(--frame-radius);
+      padding: 64px 52px 56px;
       text-align: center;
       position: relative;
       margin-bottom: 40px;
+      overflow: hidden;
     }}
     .cover::before {{
       content: "";
       position: absolute;
-      inset: 12px;
-      border: 1px solid var(--line);
-      border-radius: 6px;
+      inset: 14px;
+      border: {stitch_width} {stitch_style} var(--line);
+      border-radius: var(--inner-radius);
       pointer-events: none;
-      opacity: 0.65;
+      opacity: 0.72;
+    }}
+    .cover-corner {{
+      position: absolute;
+      width: 76px;
+      height: 76px;
+      pointer-events: none;
+      opacity: 0.9;
+    }}
+    .cover-corner.tl {{ top: 10px; left: 10px; }}
+    .cover-corner.tr {{ top: 10px; right: 10px; transform: scaleX(-1); }}
+    .cover-corner.bl {{ bottom: 10px; left: 10px; transform: scaleY(-1); }}
+    .cover-corner.br {{ bottom: 10px; right: 10px; transform: scale(-1, -1); }}
+    .corner-svg {{
+      display: block;
+      width: 100%;
+      height: 100%;
+    }}
+    .cover-seal {{
+      width: 68px;
+      height: 68px;
+      margin: 0 auto 18px;
+      border-radius: 50%;
+      background: {stat_4_bg};
+      border: 2px solid var(--accent);
+      box-shadow: 0 0 0 4px var(--box-fill), 0 0 0 5.5px var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: "Bodoni Moda", Georgia, serif;
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+      position: relative;
+      z-index: 2;
     }}
     .cover-kicker {{
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       text-transform: uppercase;
-      letter-spacing: 0.22em;
-      font-size: 0.78rem;
+      letter-spacing: 0.24em;
+      font-size: 0.76rem;
       color: var(--accent);
-      margin-bottom: 14px;
+      margin-bottom: 12px;
+      position: relative;
+      z-index: 2;
     }}
     .cover h1 {{
-      margin: 0 0 12px;
-      font-size: 2.6rem;
-      line-height: 1.2;
+      margin: 0 0 10px;
+      font-size: 2.65rem;
+      line-height: 1.18;
       font-weight: 700;
       color: var(--text);
+      position: relative;
+      z-index: 2;
     }}
     .cover-sub {{
-      font-size: 1.15rem;
+      font-size: 1.16rem;
       color: var(--subtext);
       font-style: italic;
-      margin-bottom: 32px;
+      margin-bottom: 18px;
+      position: relative;
+      z-index: 2;
+    }}
+    .cover-motto {{
+      max-width: 560px;
+      margin: 0 auto 24px;
+      font-size: 1.08rem;
+      font-style: italic;
+      color: var(--accent);
+      position: relative;
+      z-index: 2;
     }}
     .cover-rule {{
-      width: 96px;
+      width: 112px;
       height: 2px;
-      background: var(--accent);
-      margin: 0 auto 32px;
+      background: linear-gradient(90deg, transparent, var(--accent), transparent);
+      margin: 0 auto 28px;
+      position: relative;
+      z-index: 2;
     }}
     .stats-grid {{
       display: grid;
       grid-template-columns: repeat(4, minmax(110px, 1fr));
       gap: 14px;
-      max-width: 640px;
+      max-width: 660px;
       margin: 0 auto 28px;
+      position: relative;
+      z-index: 2;
     }}
     .stat-box {{
       background: var(--bg);
       border: 1px solid var(--box-shadow);
-      border-radius: 8px;
-      padding: 12px 10px;
+      border-radius: var(--card-radius);
+      padding: 14px 10px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.03);
     }}
+    .stat-box:nth-child(1) {{ background: {stat_1_bg}; }}
+    .stat-box:nth-child(2) {{ background: {stat_2_bg}; }}
+    .stat-box:nth-child(3) {{ background: {stat_3_bg}; }}
+    .stat-box:nth-child(4) {{ background: {stat_4_bg}; }}
     .stat-num {{
-      font-size: 1.45rem;
+      font-size: 1.48rem;
       font-weight: 700;
       color: var(--accent);
       line-height: 1.2;
     }}
     .stat-lbl {{
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 0.75rem;
+      font-size: 0.72rem;
       color: var(--subtext);
       text-transform: uppercase;
-      letter-spacing: 0.08em;
+      letter-spacing: 0.09em;
       margin-top: 4px;
     }}
     .cover-meta {{
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 0.85rem;
+      font-size: 0.82rem;
       color: var(--subtext);
+      position: relative;
+      z-index: 2;
     }}
     .ai-badge {{
       display: inline-block;
       margin-top: 12px;
       padding: 4px 12px;
-      border-radius: 999px;
+      border-radius: var(--chip-radius);
       background: var(--bg);
       border: 1px solid var(--accent);
       color: var(--accent);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       font-size: 0.78rem;
+      position: relative;
+      z-index: 2;
     }}
 
-    /* Sektionen */
+    /* Kapitel */
     section.chapter {{
+      position: relative;
       background: var(--box-fill);
       border: 1px solid var(--box-shadow);
-      border-radius: 10px;
-      padding: 32px 36px;
+      border-radius: var(--frame-radius);
+      padding: 36px 40px;
       margin-bottom: 32px;
-      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.04);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.045);
+      overflow: hidden;
     }}
+    .chapter-corner {{
+      position: absolute;
+      width: 48px;
+      height: 48px;
+      pointer-events: none;
+      opacity: 0.52;
+    }}
+    .chapter-corner.tl {{ top: 8px; left: 8px; }}
+    .chapter-corner.tr {{ top: 8px; right: 8px; transform: scaleX(-1); }}
     .chapter-title {{
-      margin: 0 0 20px;
-      padding-bottom: 10px;
+      margin: 0 0 22px;
+      padding: 0 36px 12px;
       border-bottom: 2px solid var(--accent);
       font-size: 1.55rem;
       color: var(--text);
+      text-align: center;
+      position: relative;
+      z-index: 2;
     }}
     .narrative-sub {{
       margin: 22px 0 8px;
@@ -1848,70 +2463,136 @@ def generate_chronicle_html(
       margin: 0;
       display: grid;
       grid-template-columns: repeat(2, minmax(220px, 1fr));
-      gap: 10px 24px;
+      gap: 10px 20px;
     }}
     .toc-list li {{
-      padding: 8px 12px;
+      padding: 10px 14px;
       background: var(--bg);
       border-left: 3px solid var(--accent);
-      border-radius: 4px;
+      border-radius: var(--card-radius);
     }}
 
-    /* Familienübersicht */
+    /* Familienseiten */
     .family-grid {{
       display: grid;
       grid-template-columns: 1fr;
-      gap: 16px;
+      gap: 22px;
     }}
     .family-card {{
       background: var(--bg);
       border: 1px solid var(--box-shadow);
       border-left: 4px solid var(--accent);
       border-radius: var(--card-radius);
-      padding: 16px 20px;
-      break-inside: avoid;
-      page-break-inside: avoid;
+      padding: 20px 24px;
+      box-shadow: 0 3px 12px rgba(0, 0, 0, 0.03);
     }}
     .family-header {{
       display: flex;
-      align-items: baseline;
-      gap: 12px;
+      align-items: center;
+      gap: 16px;
       flex-wrap: wrap;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }}
+    .family-crest-group {{
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+    }}
+    .fam-avatar-ring {{
+      width: 50px;
+      height: 50px;
+      border-radius: 50%;
+      padding: 2px;
+      background: var(--box-fill);
+      border: 2px solid var(--ring-color);
+      box-shadow: 0 0 0 2px var(--tint-color);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      text-decoration: none;
+      transition: transform 0.15s ease;
+    }}
+    .fam-avatar-ring:hover {{
+      transform: scale(1.06);
+      text-decoration: none;
+    }}
+    .fam-avatar-img {{
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      object-fit: cover;
+      display: block;
+    }}
+    .fam-avatar-monogram {{
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-weight: 700;
+      font-size: 0.92rem;
+    }}
+    .couple-crest {{
+      width: 28px;
+      height: 28px;
+      margin: 0 -6px;
+      border-radius: 50%;
+      background: var(--box-fill);
+      border: 1.5px solid var(--accent);
+      color: var(--accent);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.85rem;
+      line-height: 1;
+      z-index: 2;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+    }}
+    .couple-crest-solo {{
+      margin-left: -6px;
+    }}
+    .family-heading {{
+      flex: 1;
+      min-width: 200px;
     }}
     .family-num {{
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 0.76rem;
+      font-size: 0.72rem;
       text-transform: uppercase;
-      letter-spacing: 0.1em;
+      letter-spacing: 0.12em;
       color: var(--subtext);
+      display: block;
+      margin-bottom: 2px;
     }}
     .family-card h3 {{
       margin: 0;
-      font-size: 1.15rem;
+      font-size: 1.2rem;
+      line-height: 1.3;
     }}
     .family-meta {{
-      margin-top: 8px;
+      margin-top: 6px;
       display: flex;
       flex-wrap: wrap;
-      gap: 8px 14px;
+      gap: 6px 12px;
       align-items: center;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 0.85rem;
+      font-size: 0.82rem;
     }}
     .badge {{
       display: inline-block;
       padding: 2px 10px;
-      border-radius: 999px;
+      border-radius: var(--chip-radius);
       background: var(--box-fill);
       border: 1px solid var(--line);
       color: var(--text);
-      font-size: 0.78rem;
+      font-size: 0.75rem;
     }}
     .twin-badge {{
       display: inline-block;
       padding: 1px 8px;
       margin-left: 4px;
-      border-radius: 999px;
+      border-radius: var(--chip-radius);
       background: var(--box-fill);
       border: 1px solid var(--accent);
       color: var(--accent);
@@ -1924,39 +2605,187 @@ def generate_chronicle_html(
       color: var(--subtext);
     }}
     .fam-children {{
-      margin-top: 10px;
-      font-size: 0.95rem;
+      margin-top: 12px;
+      font-size: 0.96rem;
+      break-inside: avoid;
+      page-break-inside: avoid;
     }}
     .fam-children ul {{
-      margin: 4px 0 0 18px;
+      margin: 6px 0 0;
       padding: 0;
+      list-style: none;
+    }}
+    .fam-children li {{
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 3px 0;
+      flex-wrap: wrap;
+    }}
+    .child-dot {{
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      border: 1.5px solid;
+      flex-shrink: 0;
     }}
     .fam-note {{
-      margin: 10px 0 0;
+      margin: 12px 0 0;
       font-style: italic;
       color: var(--subtext);
     }}
-    .fam-verse, .ev-verse {{
-      margin: 8px 0 0;
+
+    /* Illuminierter Trauvers-Spruch & Ereignissprüche */
+    .fam-verse {{
+      margin: 14px 0 0;
+      padding: 12px 16px;
+      background: {verse_scroll_bg};
+      border: 1px solid var(--box-shadow);
+      border-left: 4px solid var(--accent);
+      border-radius: var(--quote-radius);
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }}
+    .verse-kicker {{
+      display: block;
+      font-size: 0.68rem;
+      text-transform: uppercase;
+      letter-spacing: 0.14em;
+      color: var(--accent);
+      margin-bottom: 4px;
+      font-weight: 500;
+    }}
+    .verse-scroll-body {{
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+      font-style: italic;
+      color: var(--text);
+    }}
+    .verse-flourish {{
+      font-style: normal;
+      color: var(--accent);
+      font-size: 1.15em;
+      line-height: 1.1;
+      flex-shrink: 0;
+    }}
+    .ev-verse {{
+      margin: 6px 0 0;
       padding: 6px 12px;
       border-left: 3px solid var(--accent);
       font-style: italic;
       color: var(--subtext);
-      background: var(--box-fill);
-      border-radius: 0 8px 8px 0;
+      background: {verse_scroll_bg};
+      border-radius: var(--quote-radius);
+      display: flex;
+      gap: 6px;
+      align-items: flex-start;
+    }}
+    .family-verses-gallery, .family-photo-gallery {{
+      margin-top: 16px;
+      padding-top: 12px;
+      border-top: 1px dashed var(--box-shadow);
+    }}
+    .gallery-heading {{
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: var(--subtext);
+      margin-bottom: 10px;
+    }}
+    .verse-keepsake-grid {{
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+    }}
+    .verse-keepsake {{
+      background: {keepsake_bg};
+      border: 1px solid var(--box-shadow);
+      border-radius: var(--card-radius);
+      padding: 10px 13px;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }}
+    .verse-keepsake-label {{
+      font-size: 0.68rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      margin-bottom: 4px;
+    }}
+    .verse-keepsake-quote {{
+      margin: 0;
+      font-style: italic;
+      font-size: 0.92rem;
+      color: var(--text);
+    }}
+
+    /* Polaroid-Erinnerungsfotos */
+    .polaroid-strip {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      align-items: flex-start;
     }}
     .ev-images {{
       display: flex;
       flex-wrap: wrap;
-      gap: 6px;
-      margin-top: 6px;
+      gap: 12px;
+      margin-top: 8px;
+    }}
+    .polaroid {{
+      margin: 0;
+      background: {polaroid_bg};
+      border: 1px solid {polaroid_border};
+      border-radius: var(--polaroid-radius);
+      padding: 8px 8px 12px;
+      width: 148px;
+      box-shadow: 0 5px 14px rgba(32, 22, 12, 0.13);
+      transition: transform 0.2s ease, box-shadow 0.2s ease;
+      break-inside: avoid;
+      page-break-inside: avoid;
+      position: relative;
+    }}
+    .polaroid-mini {{
+      width: 122px;
+      padding: 6px 6px 9px;
+    }}
+    .polaroid:nth-child(odd) {{
+      transform: rotate(-1.5deg);
+    }}
+    .polaroid:nth-child(even) {{
+      transform: rotate(1.5deg);
+    }}
+    .polaroid:hover {{
+      transform: rotate(0deg) translateY(-3px) scale(1.02);
+      box-shadow: 0 10px 24px rgba(32, 22, 12, 0.2);
+      z-index: 4;
+    }}
+    .polaroid-img {{
+      width: 100%;
+      height: 108px;
+      object-fit: cover;
+      display: block;
+      border-radius: var(--polaroid-radius);
+      border: 1px solid rgba(0, 0, 0, 0.06);
     }}
     .ev-img {{
-      width: 96px;
-      height: 72px;
+      width: 100%;
+      height: 82px;
       object-fit: cover;
-      border-radius: 8px;
-      border: 1px solid var(--box-shadow);
+      display: block;
+      border-radius: var(--polaroid-radius);
+      border: 1px solid rgba(0, 0, 0, 0.06);
+    }}
+    .polaroid-cap {{
+      margin-top: 6px;
+      font-family: "Crimson Pro", Georgia, serif;
+      font-style: italic;
+      font-size: 0.78rem;
+      line-height: 1.25;
+      text-align: center;
+      color: {polaroid_ink};
+      word-break: break-word;
     }}
     .muted {{
       color: var(--subtext);
@@ -1974,6 +2803,7 @@ def generate_chronicle_html(
       border: 1px solid var(--box-shadow);
       border-radius: var(--card-radius);
       padding: 18px;
+      box-shadow: 0 3px 12px rgba(0, 0, 0, 0.03);
       break-inside: avoid;
       page-break-inside: avoid;
     }}
@@ -1983,30 +2813,40 @@ def generate_chronicle_html(
       align-items: center;
       margin-bottom: 12px;
     }}
-    .avatar-img {{
-      width: 64px;
-      height: 64px;
+    .avatar-ring {{
+      width: 70px;
+      height: 70px;
       border-radius: 50%;
-      object-fit: cover;
-      border: 2px solid var(--box-outline);
+      padding: 3px;
+      background: var(--box-fill);
+      border: 2px solid var(--ring-color);
+      box-shadow: 0 0 0 3px var(--tint-color);
+      display: flex;
+      align-items: center;
+      justify-content: center;
       flex-shrink: 0;
     }}
-    .avatar-monogram {{
-      width: 64px;
-      height: 64px;
+    .avatar-img {{
+      width: 100%;
+      height: 100%;
       border-radius: 50%;
-      border: 2px solid;
+      object-fit: cover;
+      display: block;
+    }}
+    .avatar-monogram {{
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
       display: flex;
       align-items: center;
       justify-content: center;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       font-weight: 700;
-      font-size: 1.2rem;
-      flex-shrink: 0;
+      font-size: 1.18rem;
     }}
     .person-head h3 {{
       margin: 0;
-      font-size: 1.12rem;
+      font-size: 1.14rem;
       line-height: 1.3;
     }}
     .birth-name {{
@@ -2015,8 +2855,7 @@ def generate_chronicle_html(
       font-style: italic;
     }}
     .lifespan {{
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 0.85rem;
+      font-size: 0.82rem;
       color: var(--accent);
       margin-top: 2px;
     }}
@@ -2027,10 +2866,41 @@ def generate_chronicle_html(
     .person-rels {{
       padding-top: 8px;
       border-top: 1px dashed var(--box-shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
     }}
+    .rel-row {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 6px;
+    }}
+    .rel-chips {{
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }}
+    .rel-chip {{
+      display: inline-block;
+      padding: 1px 9px;
+      border-radius: var(--chip-radius);
+      font-size: 0.82rem;
+      border: 1px solid var(--box-shadow);
+      color: var(--text);
+      transition: transform 0.12s ease;
+    }}
+    .rel-chip:hover {{
+      text-decoration: none;
+      border-color: var(--accent);
+      transform: translateY(-1px);
+    }}
+    .rel-chip-m {{ background: var(--male); }}
+    .rel-chip-f {{ background: var(--female); }}
+    .rel-chip-d {{ background: var(--diverse); }}
     .fact-label {{
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 0.8rem;
+      font-size: 0.78rem;
       font-weight: 600;
       color: var(--subtext);
       margin-right: 4px;
@@ -2044,7 +2914,7 @@ def generate_chronicle_html(
     .person-notes h4, .person-events h4 {{
       margin: 0 0 4px;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 0.78rem;
+      font-size: 0.76rem;
       text-transform: uppercase;
       letter-spacing: 0.08em;
       color: var(--subtext);
@@ -2057,44 +2927,88 @@ def generate_chronicle_html(
       padding: 0;
     }}
 
-    /* Zeitleiste */
+    /* Illustrierte Zeitleiste mit organischem Stamm */
     .timeline {{
       position: relative;
-      padding-left: 16px;
+      padding-left: 8px;
     }}
     .tl-item {{
       display: grid;
-      grid-template-columns: 120px 18px 1fr;
+      grid-template-columns: 124px 24px 1fr;
       gap: 12px;
       align-items: start;
-      padding: 8px 0;
+      padding: 10px 0;
       border-bottom: 1px dotted var(--box-shadow);
       break-inside: avoid;
       page-break-inside: avoid;
     }}
+    .tl-item:last-child {{
+      border-bottom: none;
+    }}
     .tl-date {{
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 0.85rem;
-      font-weight: 600;
+      font-size: 0.82rem;
+      font-weight: 500;
       color: var(--accent);
       text-align: right;
+      padding-top: 3px;
+    }}
+    .tl-track {{
+      position: relative;
+      align-self: stretch;
+      display: flex;
+      justify-content: center;
+    }}
+    .tl-track::before {{
+      content: "";
+      position: absolute;
+      top: -10px;
+      bottom: -10px;
+      left: 50%;
+      width: 2px;
+      transform: translateX(-50%);
+      background: {stem_line};
+    }}
+    .tl-item:first-child .tl-track::before {{
+      top: 12px;
+    }}
+    .tl-item:last-child .tl-track::before {{
+      bottom: auto;
+      height: 14px;
+    }}
+    .tl-item:only-child .tl-track::before {{
+      display: none;
     }}
     .tl-dot {{
-      width: 10px;
-      height: 10px;
+      position: relative;
+      z-index: 2;
+      width: 11px;
+      height: 11px;
       border-radius: 50%;
       background: var(--accent);
-      margin: 6px auto 0;
+      border: 2px solid var(--box-fill);
+      box-shadow: 0 0 0 2px var(--accent);
+      margin-top: 7px;
+      flex-shrink: 0;
     }}
     .tl-kind {{
       display: inline-block;
+      padding: 1px 9px;
+      border-radius: var(--chip-radius);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 0.75rem;
+      font-size: 0.72rem;
+      font-weight: 600;
       text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--subtext);
+      letter-spacing: 0.05em;
+      color: var(--text);
+      border: 1px solid var(--box-shadow);
       margin-right: 6px;
     }}
+    .tl-kind-birth {{ background: {tl_birth_bg}; }}
+    .tl-kind-wedding {{ background: {tl_wedding_bg}; }}
+    .tl-kind-sacrament {{ background: {tl_sacrament_bg}; }}
+    .tl-kind-death {{ background: {tl_death_bg}; }}
+    .tl-kind-divorce {{ background: {tl_divorce_bg}; }}
+    .tl-kind-life {{ background: var(--bg); }}
     .tl-place {{
       color: var(--subtext);
       font-size: 0.92rem;
@@ -2103,6 +3017,17 @@ def generate_chronicle_html(
       color: var(--subtext);
       font-size: 0.88rem;
       font-style: italic;
+      margin-top: 2px;
+    }}
+    .tl-verse {{
+      margin: 5px 0 0;
+      padding: 4px 10px;
+      border-left: 2px solid var(--accent);
+      font-style: italic;
+      font-size: 0.88rem;
+      color: var(--subtext);
+      background: {verse_scroll_bg};
+      border-radius: var(--quote-radius);
     }}
 
     /* Fußzeile */
@@ -2115,6 +3040,12 @@ def generate_chronicle_html(
     }}
 
     @media (max-width: 720px) {{
+      .book {{
+        padding: 14px 12px 48px;
+      }}
+      .book-toolbar {{
+        position: static;
+      }}
       .stats-grid {{
         grid-template-columns: repeat(2, 1fr);
       }}
@@ -2122,19 +3053,31 @@ def generate_chronicle_html(
         grid-template-columns: 1fr;
       }}
       .tl-item {{
-        grid-template-columns: 88px 14px 1fr;
+        grid-template-columns: 88px 18px 1fr;
       }}
       .cover {{
-        padding: 36px 20px;
+        padding: 42px 20px;
+      }}
+      .cover-corner {{
+        width: 52px;
+        height: 52px;
       }}
       section.chapter {{
-        padding: 22px 18px;
+        padding: 24px 18px;
+      }}
+      .chapter-corner {{
+        width: 34px;
+        height: 34px;
       }}
     }}
 
-    @media print {{
+    @media print {{{dark_print_override}
+      .no-print {{
+        display: none !important;
+      }}
       body {{
         background: #ffffff;
+        background-image: none;
         color: #1f1f1f;
         font-size: 11pt;
         -webkit-print-color-adjust: exact;
@@ -2162,6 +3105,19 @@ def generate_chronicle_html(
       .person-grid {{
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }}
+      .polaroid-strip {{
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+        gap: 10px;
+      }}
+      .polaroid, .polaroid:nth-child(odd), .polaroid:nth-child(even) {{
+        transform: none !important;
+        box-shadow: none;
+        width: auto;
+      }}
+      .polaroid-mini {{
+        width: 116px;
+      }}
       a {{
         color: inherit;
         text-decoration: none;
@@ -2171,10 +3127,26 @@ def generate_chronicle_html(
 </head>
 <body>
   <main class="book">
+    <nav class="no-print book-toolbar" aria-label="Kapitelnavigation">
+      <div class="toolbar-links">
+        <a class="toolbar-pill" href="#sec-narrative">Vorwort</a>
+        <a class="toolbar-pill" href="#sec-families">Familienseiten</a>
+        <a class="toolbar-pill" href="#sec-persons">Personen</a>
+        <a class="toolbar-pill" href="#sec-timeline">Zeitleiste</a>
+      </div>
+      <button type="button" class="toolbar-print" onclick="window.print()">&#x1F5A8; Als Buch drucken</button>
+    </nav>
+
     <header class="cover">
+      <div class="cover-corner tl">{corner_svg}</div>
+      <div class="cover-corner tr">{corner_svg}</div>
+      <div class="cover-corner bl">{corner_svg}</div>
+      <div class="cover-corner br">{corner_svg}</div>
+      <div class="cover-seal" aria-hidden="true"><span>{html.escape(seal_text)}</span></div>
       <div class="cover-kicker">Familienbuch</div>
       <h1>{html.escape(book_title)}</h1>
       <div class="cover-sub">{html.escape(book_subtitle)}</div>
+      {motto_html}
       <div class="cover-rule"></div>
       <div class="stats-grid">
         <div class="stat-box">
@@ -2199,6 +3171,8 @@ def generate_chronicle_html(
     </header>
 
     <section class="chapter" id="sec-toc">
+      <div class="chapter-corner tl">{corner_svg}</div>
+      <div class="chapter-corner tr">{corner_svg}</div>
       <h2 class="chapter-title">Inhaltsverzeichnis</h2>
       <ul class="toc-list">
         <li><a href="#sec-narrative">1. Vorwort &amp; Familiengeschichte</a></li>
@@ -2209,11 +3183,15 @@ def generate_chronicle_html(
     </section>
 
     <section class="chapter" id="sec-narrative">
+      <div class="chapter-corner tl">{corner_svg}</div>
+      <div class="chapter-corner tr">{corner_svg}</div>
       <h2 class="chapter-title">1. Vorwort &amp; Familiengeschichte</h2>
       {narrative_html}
     </section>
 
     <section class="chapter" id="sec-families">
+      <div class="chapter-corner tl">{corner_svg}</div>
+      <div class="chapter-corner tr">{corner_svg}</div>
       <h2 class="chapter-title">2. Familien&uuml;bersicht</h2>
       <div class="family-grid">
         {"".join(family_cards_html) if family_cards_html else '<p class="muted">Keine Familienverbindungen erfasst.</p>'}
@@ -2221,6 +3199,8 @@ def generate_chronicle_html(
     </section>
 
     <section class="chapter" id="sec-persons">
+      <div class="chapter-corner tl">{corner_svg}</div>
+      <div class="chapter-corner tr">{corner_svg}</div>
       <h2 class="chapter-title">3. Personenregister &amp; Portr&auml;ts</h2>
       <div class="person-grid">
         {"".join(person_cards_html) if person_cards_html else '<p class="muted">Keine Personen im Stammbaum erfasst.</p>'}
@@ -2228,6 +3208,8 @@ def generate_chronicle_html(
     </section>
 
     <section class="chapter" id="sec-timeline">
+      <div class="chapter-corner tl">{corner_svg}</div>
+      <div class="chapter-corner tr">{corner_svg}</div>
       <h2 class="chapter-title">4. Chronologische Zeitleiste</h2>
       <div class="timeline">
         {"".join(timeline_rows_html) if timeline_rows_html else '<p class="muted">Keine datierten Ereignisse vorhanden.</p>'}
@@ -2235,7 +3217,7 @@ def generate_chronicle_html(
     </section>
 
     <footer class="colophon">
-      Gedruckt &amp; zusammengestellt am {today_str}.
+      Gedruckt &amp; bewahrt am {today_str}.
     </footer>
   </main>
 </body>

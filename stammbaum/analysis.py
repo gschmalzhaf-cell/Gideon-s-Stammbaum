@@ -972,6 +972,126 @@ def export_birthdays_ics(
     return out_path
 
 
+def _cal_hex_to_rgb(hex_color: str, fallback: tuple[int, int, int] = (128, 128, 128)) -> tuple[int, int, int]:
+    raw = (hex_color or "").strip().lstrip("#")
+    if len(raw) == 3 and re.fullmatch(r"[0-9a-fA-F]{3}", raw):
+        raw = "".join(ch * 2 for ch in raw)
+    if len(raw) == 6 and re.fullmatch(r"[0-9a-fA-F]{6}", raw):
+        return int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16)
+    return fallback
+
+
+def _cal_blend_hex(c1: str, c2: str, t: float) -> str:
+    t = max(0.0, min(1.0, float(t)))
+    r1, g1, b1 = _cal_hex_to_rgb(c1)
+    r2, g2, b2 = _cal_hex_to_rgb(c2)
+    r = round(r1 + (r2 - r1) * t)
+    g = round(g1 + (g2 - g1) * t)
+    b = round(b1 + (b2 - b1) * t)
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _cal_rgba(hex_color: str, alpha: float) -> str:
+    r, g, b = _cal_hex_to_rgb(hex_color)
+    a = max(0.0, min(1.0, float(alpha)))
+    return f"rgba({r}, {g}, {b}, {a:.2f})"
+
+
+def _cal_corner_svg(artwork: str, accent: str, ornament: str) -> str:
+    """Erzeugt ein leichtgewichtiges Inline-SVG-Eckornament für den Kalenderkopf."""
+    art = (artwork or "vintage").strip().lower()
+    acc = html.escape(accent or "#b08d57", quote=True)
+    orn = html.escape(ornament or "#dfd4bc", quote=True)
+
+    if art == "botanical":
+        body = (
+            f'<path d="M8,64 C16,42 34,20 62,10" fill="none" stroke="{acc}" stroke-width="1.6" stroke-linecap="round" opacity="0.74"/>'
+            f'<ellipse cx="21" cy="46" rx="8.5" ry="4" transform="rotate(-38 21 46)" fill="{orn}" stroke="{acc}" stroke-width="0.9"/>'
+            f'<ellipse cx="32" cy="29" rx="8" ry="3.8" transform="rotate(-12 32 29)" fill="{orn}" stroke="{acc}" stroke-width="0.9"/>'
+            f'<ellipse cx="45" cy="20" rx="7" ry="3.4" transform="rotate(24 45 20)" fill="{orn}" stroke="{acc}" stroke-width="0.9"/>'
+            f'<circle cx="61" cy="11" r="2.4" fill="{acc}" opacity="0.85"/>'
+        )
+    elif art == "floral":
+        body = (
+            f'<path d="M10,62 Q22,36 52,14" fill="none" stroke="{acc}" stroke-width="1.3" stroke-linecap="round" opacity="0.55"/>'
+            f'<g transform="translate(23,23)">'
+            f'<ellipse cx="0" cy="-8.5" rx="4.2" ry="6.8" fill="{orn}" stroke="{acc}" stroke-width="0.8"/>'
+            f'<ellipse cx="8.1" cy="-2.6" rx="4.2" ry="6.8" transform="rotate(72 8.1 -2.6)" fill="{orn}" stroke="{acc}" stroke-width="0.8"/>'
+            f'<ellipse cx="5" cy="6.9" rx="4.2" ry="6.8" transform="rotate(144 5 6.9)" fill="{orn}" stroke="{acc}" stroke-width="0.8"/>'
+            f'<ellipse cx="-5" cy="6.9" rx="4.2" ry="6.8" transform="rotate(216 -5 6.9)" fill="{orn}" stroke="{acc}" stroke-width="0.8"/>'
+            f'<ellipse cx="-8.1" cy="-2.6" rx="4.2" ry="6.8" transform="rotate(288 -8.1 -2.6)" fill="{orn}" stroke="{acc}" stroke-width="0.8"/>'
+            f'<circle cx="0" cy="0" r="3.4" fill="{acc}"/>'
+            f'</g>'
+            f'<circle cx="52" cy="14" r="2.8" fill="{orn}" stroke="{acc}" stroke-width="0.8"/>'
+        )
+    elif art == "festlich":
+        body = (
+            f'<path d="M4,50 Q26,28 58,6" fill="none" stroke="{acc}" stroke-width="1.3" opacity="0.72"/>'
+            f'<polygon points="10,43 18,35 18,45" fill="{orn}" stroke="{acc}" stroke-width="0.8"/>'
+            f'<polygon points="22,32 31,24 30,35" fill="{acc}" opacity="0.82"/>'
+            f'<polygon points="35,21 45,14 42,25" fill="{orn}" stroke="{acc}" stroke-width="0.8"/>'
+            f'<path d="M18,16 L19.8,10.5 L21.6,16 L27,17.8 L21.6,19.6 L19.8,25 L18,19.6 L12.5,17.8 Z" fill="{acc}" opacity="0.82"/>'
+        )
+    elif art == "watercolor":
+        body = (
+            f'<ellipse cx="24" cy="22" rx="20" ry="15" transform="rotate(-16 24 22)" fill="{orn}" opacity="0.48"/>'
+            f'<ellipse cx="42" cy="16" rx="14" ry="10" transform="rotate(12 42 16)" fill="{acc}" opacity="0.18"/>'
+            f'<circle cx="26" cy="24" r="16" fill="none" stroke="{acc}" stroke-width="1.0" stroke-dasharray="2.5 3.5" opacity="0.55"/>'
+        )
+    elif art == "celestial":
+        body = (
+            f'<path d="M28,14 A11,11 0 1,0 35,32 A8.5,8.5 0 1,1 28,14 Z" fill="{acc}" opacity="0.88"/>'
+            f'<path d="M49,14 L50.4,18 L54.5,19.4 L50.4,20.8 L49,24.8 L47.6,20.8 L43.5,19.4 L47.6,18 Z" fill="{orn}"/>'
+            f'<path d="M10,56 Q26,40 58,10" fill="none" stroke="{orn}" stroke-width="0.9" stroke-dasharray="2 3.5" opacity="0.65"/>'
+        )
+    elif art == "minimal":
+        body = (
+            f'<path d="M10,50 L10,10 L50,10" fill="none" stroke="{acc}" stroke-width="2" stroke-linecap="square"/>'
+            f'<rect x="20" y="20" width="6" height="6" fill="{acc}" opacity="0.72"/>'
+        )
+    else:
+        body = (
+            f'<path d="M8,58 L8,14 Q8,8 14,8 L58,8" fill="none" stroke="{acc}" stroke-width="1.5" opacity="0.82"/>'
+            f'<path d="M14,50 L14,18 Q14,14 18,14 L50,14" fill="none" stroke="{orn}" stroke-width="1.1"/>'
+            f'<circle cx="18" cy="18" r="5" fill="{orn}" stroke="{acc}" stroke-width="1.1"/>'
+            f'<circle cx="18" cy="18" r="1.8" fill="{acc}"/>'
+        )
+
+    return (
+        '<svg class="cal-corner-svg" viewBox="0 0 70 70" width="70" height="70" '
+        'aria-hidden="true" focusable="false">'
+        f"{body}</svg>"
+    )
+
+
+def _season_info(month: int) -> tuple[str, str, str, str]:
+    """Liefert (season_key, icon, primary_tint, secondary_tint) für Monat 1..12."""
+    if month in (12, 1, 2):
+        return "winter", "❄️", "#7ab3d8", "#b9d9eb"
+    if month in (3, 4, 5):
+        return "spring", "🌸", "#df8ca8", "#85b97d"
+    if month in (6, 7, 8):
+        return "summer", "☀️", "#e5b042", "#f2cf78"
+    return "autumn", "🍂", "#cc7343", "#dfa062"
+
+
+def _cal_person_initials(person: Person | None, fallback_name: str) -> str:
+    if person is not None:
+        parts = [
+            s[0].upper()
+            for s in (person.given_names.split()[:1] + person.effective_surname().split()[:1])
+            if s
+        ]
+        if parts:
+            return "".join(parts)
+    words = [w for w in (fallback_name or "").split() if w and w[0].isalpha()]
+    if len(words) >= 2:
+        return (words[0][0] + words[-1][0]).upper()
+    if words:
+        return words[0][:2].upper()
+    return "?"
+
+
 def export_birthday_calendar_html(
     tree: FamilyTree,
     path: str | Path,
@@ -985,6 +1105,14 @@ def export_birthday_calendar_html(
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     theme = get_theme(theme_name)
+    is_dark = bool(theme.get("is_dark", False))
+    card_radius = float(theme.get("card_radius", 8.0))
+    is_sharp = card_radius <= 0.0
+    artwork = str(theme.get("artwork", "vintage") or "vintage").strip().lower()
+    accent = str(theme.get("accent", "#b08d57"))
+    ornament = str(theme.get("ornament_color", accent))
+    corner_svg = _cal_corner_svg(artwork, accent, ornament)
+
     today = date.today()
     ref_year = today.year
     months = monthly_birthday_list(tree, include_deceased=include_deceased, reference_year=ref_year)
@@ -997,27 +1125,58 @@ def export_birthday_calendar_html(
     total_birthdays = sum(len(m["entries"]) for m in months)
     total_anniversaries = sum(len(anniv_by_month[m]) for m in range(1, 13))
 
+    box_fill = str(theme["box_fill"])
+    couple_color = str(theme.get("couple_married", accent))
+    couple_pill_bg = _cal_blend_hex(box_fill, couple_color, 0.16 if not is_dark else 0.25)
+    couple_border = _cal_rgba(couple_color, 0.35)
+
     month_cards_html: list[str] = []
     for m_block in months:
         m = m_block["month"]
         m_name = m_block["month_name"]
+        season_key, season_icon, s_primary, s_secondary = _season_info(m)
+
+        s_accent = _cal_blend_hex(accent, s_primary, 0.52)
+        s_border = _cal_blend_hex(str(theme["box_outline"]), s_primary, 0.38)
+        s_head = _cal_blend_hex(box_fill, s_primary, 0.15 if not is_dark else 0.22)
+        s_head_2 = _cal_blend_hex(box_fill, s_secondary, 0.15 if not is_dark else 0.20)
+        s_wash = _cal_rgba(s_primary, 0.06 if not is_dark else 0.10)
+        s_pill_bg = _cal_blend_hex(box_fill, s_primary, 0.18 if not is_dark else 0.26)
+        s_pill_fg = _cal_blend_hex(str(theme["text"]), s_accent, 0.45)
+        s_pill_border = _cal_rgba(s_accent, 0.32)
+        s_div = _cal_rgba(s_primary, 0.34 if not is_dark else 0.28)
 
         combined: list[tuple[int, int, str, str]] = []
         for entry in m_block["entries"]:
             day_str = f"{entry['day']:02d}."
+            person = tree.get_person(entry["person_id"])
+            initials = _cal_person_initials(person, entry["name"])
+            if person is not None and person.gender == "m":
+                av_bg, av_ring = str(theme["male"]), str(theme["male_bar"])
+            elif person is not None and person.gender == "f":
+                av_bg, av_ring = str(theme["female"]), str(theme["female_bar"])
+            else:
+                av_bg, av_ring = str(theme["diverse"]), str(theme["diverse_bar"])
+
             year_bit = f"* {entry['birth_year']}" if entry["birth_year"] is not None else f"* {entry['birth_date']}"
             if entry["deceased"]:
                 meta = f"{year_bit} · † {entry['death_date']}"
                 row_cls = "cal-item is-deceased"
+                ev_icon = "🕯️"
             else:
                 age_bit = f" ({entry['age']} J.)" if entry["age"] is not None else ""
                 meta = f"{year_bit}{age_bit}"
                 row_cls = "cal-item is-birthday"
+                ev_icon = "🎂"
+
             item_html = (
                 f'<li class="{row_cls}">'
                 f'<span class="cal-day">{day_str}</span>'
+                f'<span class="cal-avatar" style="background:{av_bg};border-color:{av_ring};color:{av_ring};" '
+                f'aria-hidden="true">{html.escape(initials)}</span>'
                 f'<span class="cal-main">'
-                f'<span class="cal-name">{html.escape(entry["name"])}</span>'
+                f'<span class="cal-name"><span class="cal-icon" aria-hidden="true">{ev_icon}</span> '
+                f'{html.escape(entry["name"])}</span>'
                 f'<span class="cal-meta">{html.escape(meta)}</span>'
                 f'</span>'
                 f'</li>'
@@ -1035,11 +1194,14 @@ def export_birthday_calendar_html(
                 )
                 meta_parts.append(yr_txt)
             meta = " · ".join(meta_parts) if meta_parts else anniv["marriage_date"]
+            crest_char = "∞" if anniv["relation_type"] == "partnership" else "♥"
             item_html = (
                 f'<li class="cal-item is-anniversary">'
                 f'<span class="cal-day">{day_str}</span>'
+                f'<span class="cal-avatar cal-avatar-anniv" aria-hidden="true">{crest_char}</span>'
                 f'<span class="cal-main">'
-                f'<span class="cal-name"><span class="anniv-sym">oo</span> {html.escape(anniv["names"])}</span>'
+                f'<span class="cal-name"><span class="cal-icon" aria-hidden="true">💍</span> '
+                f'<span class="anniv-sym">oo</span> {html.escape(anniv["names"])}</span>'
                 f'<span class="cal-meta">{html.escape(meta)}</span>'
                 f'</span>'
                 f'</li>'
@@ -1054,9 +1216,15 @@ def export_birthday_calendar_html(
             list_html = '<div class="cal-empty">Keine Einträge</div>'
 
         month_cards_html.append(
-            f'<section class="month-card">'
+            f'<section class="month-card season-{season_key}" '
+            f'style="--s-accent:{s_accent};--s-border:{s_border};--s-head:{s_head};'
+            f'--s-head-2:{s_head_2};--s-wash:{s_wash};--s-pill:{s_pill_bg};'
+            f'--s-pill-fg:{s_pill_fg};--s-pill-border:{s_pill_border};--s-div:{s_div};">'
             f'<header class="month-head">'
+            f'<div class="month-title-wrap">'
+            f'<span class="season-icon" aria-hidden="true">{season_icon}</span>'
             f'<h2>{html.escape(m_name)}</h2>'
+            f'</div>'
             f'<span class="month-count">{count}</span>'
             f'</header>'
             f'{list_html}'
@@ -1068,6 +1236,46 @@ def export_birthday_calendar_html(
         subtitle_parts.append(f"{total_anniversaries} Hochzeitstage (oo)")
     subtitle = " · ".join(subtitle_parts)
 
+    header_radius = "0px" if is_sharp else f"{max(card_radius + 4.0, 14.0):.1f}px"
+    inner_radius = "0px" if is_sharp else f"{max(card_radius, 10.0):.1f}px"
+    card_rad_css = "0px" if is_sharp else f"{max(card_radius, 10.0):.1f}px"
+    pill_rad_css = "0px" if is_sharp else "999px"
+    stitch_style = "solid" if is_sharp else "dashed"
+    stitch_width = "1px" if is_sharp else "1.5px"
+
+    if is_dark:
+        body_wash_1 = _cal_rgba(theme["male_bar"], 0.14)
+        body_wash_2 = _cal_rgba(theme["female_bar"], 0.12)
+        body_wash_3 = _cal_rgba(accent, 0.10)
+        head_wash_1 = _cal_rgba(theme["female_bar"], 0.20)
+        head_wash_2 = _cal_rgba(theme["male_bar"], 0.20)
+        head_wash_3 = _cal_rgba(ornament, 0.18)
+        paper_dot = "rgba(255, 255, 255, 0.03)"
+    else:
+        body_wash_1 = _cal_rgba(theme["female"], 0.42)
+        body_wash_2 = _cal_rgba(theme["male"], 0.38)
+        body_wash_3 = _cal_rgba(ornament, 0.30)
+        head_wash_1 = _cal_rgba(theme["female"], 0.62)
+        head_wash_2 = _cal_rgba(theme["male"], 0.60)
+        head_wash_3 = _cal_rgba(ornament, 0.48)
+        paper_dot = _cal_rgba(theme["line"], 0.055)
+
+    dark_print_override = (
+        """
+      :root {
+        --bg: #ffffff;
+        --box-fill: #faf9f6;
+        --box-outline: #4a5568;
+        --box-shadow: #d8dee6;
+        --text: #1c222b;
+        --subtext: #4c5666;
+        --line: #7f8b9c;
+        --accent: #2b5b84;
+      }"""
+        if is_dark
+        else ""
+    )
+
     doc_html = f"""<!DOCTYPE html>
 <html lang="de">
 <head>
@@ -1077,15 +1285,19 @@ def export_birthday_calendar_html(
   <style>
     :root {{
       --bg: {theme["bg"]};
-      --box-fill: {theme["box_fill"]};
+      --box-fill: {box_fill};
       --box-outline: {theme["box_outline"]};
       --box-shadow: {theme["box_shadow"]};
       --text: {theme["text"]};
       --subtext: {theme["subtext"]};
       --line: {theme["line"]};
-      --accent: {theme["accent"]};
-      --header-bg: {theme.get("header_bg", theme["box_fill"])};
-      --couple-color: {theme.get("couple_married", theme["accent"])};
+      --accent: {accent};
+      --header-bg: {theme.get("header_bg", box_fill)};
+      --couple-color: {couple_color};
+      --couple-pill-bg: {couple_pill_bg};
+      --couple-border: {couple_border};
+      --card-radius: {card_rad_css};
+      --pill-radius: {pill_rad_css};
     }}
 
     * {{
@@ -1095,7 +1307,13 @@ def export_birthday_calendar_html(
     body {{
       margin: 0;
       padding: 24px;
-      background: var(--bg);
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(ellipse 65% 45% at 12% 10%, {body_wash_1}, transparent 70%),
+        radial-gradient(ellipse 60% 48% at 88% 12%, {body_wash_2}, transparent 70%),
+        radial-gradient(ellipse 72% 52% at 50% 92%, {body_wash_3}, transparent 72%),
+        radial-gradient(circle at 1px 1px, {paper_dot} 1px, transparent 0);
+      background-size: 100% 100%, 100% 100%, 100% 100%, 22px 22px;
       color: var(--text);
       font-family: Georgia, "Palatino Linotype", "Book Antiqua", "Times New Roman", serif;
       line-height: 1.4;
@@ -1106,14 +1324,46 @@ def export_birthday_calendar_html(
       margin: 0 auto;
     }}
 
+    /* Aquarell-Kopfbanner mit genähtem Innenrahmen & Eck-Ornamenten */
     .cal-header {{
-      background: var(--box-fill);
+      position: relative;
+      background-color: var(--box-fill);
+      background-image:
+        radial-gradient(ellipse 52% 90% at 14% 25%, {head_wash_1}, transparent 72%),
+        radial-gradient(ellipse 50% 90% at 86% 25%, {head_wash_2}, transparent 72%),
+        radial-gradient(ellipse 64% 80% at 50% 100%, {head_wash_3}, transparent 74%);
       border: 2px solid var(--box-outline);
-      border-radius: 12px;
-      padding: 22px 28px;
+      border-radius: {header_radius};
+      padding: 24px 64px;
       margin-bottom: 22px;
       text-align: center;
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.06);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.065);
+      overflow: hidden;
+    }}
+    .cal-header::before {{
+      content: "";
+      position: absolute;
+      inset: 9px;
+      border: {stitch_width} {stitch_style} var(--line);
+      border-radius: {inner_radius};
+      pointer-events: none;
+      opacity: 0.68;
+    }}
+    .cal-corner {{
+      position: absolute;
+      width: 66px;
+      height: 66px;
+      pointer-events: none;
+      opacity: 0.88;
+    }}
+    .cal-corner.tl {{ top: 8px; left: 8px; }}
+    .cal-corner.tr {{ top: 8px; right: 8px; transform: scaleX(-1); }}
+    .cal-corner.bl {{ bottom: 8px; left: 8px; transform: scaleY(-1); }}
+    .cal-corner.br {{ bottom: 8px; right: 8px; transform: scale(-1, -1); }}
+    .cal-corner-svg {{
+      display: block;
+      width: 100%;
+      height: 100%;
     }}
 
     .cal-kicker {{
@@ -1123,18 +1373,46 @@ def export_birthday_calendar_html(
       letter-spacing: 0.2em;
       color: var(--accent);
       margin-bottom: 6px;
+      position: relative;
+      z-index: 2;
     }}
 
     .cal-header h1 {{
       margin: 0 0 6px;
-      font-size: 2rem;
+      font-size: 2.05rem;
       color: var(--text);
+      position: relative;
+      z-index: 2;
     }}
 
     .cal-sub {{
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       font-size: 0.9rem;
       color: var(--subtext);
+      position: relative;
+      z-index: 2;
+    }}
+
+    .cal-print-btn {{
+      margin-top: 12px;
+      cursor: pointer;
+      display: inline-block;
+      padding: 6px 14px;
+      border-radius: var(--pill-radius);
+      border: 1px solid var(--accent);
+      background: var(--box-fill);
+      color: var(--accent);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 0.78rem;
+      font-weight: 600;
+      position: relative;
+      z-index: 2;
+      transition: transform 0.15s ease, background 0.15s ease;
+    }}
+    .cal-print-btn:hover {{
+      background: var(--accent);
+      color: {theme.get("ui_accent_fg", "#ffffff")};
+      transform: translateY(-1px);
     }}
 
     .months-grid {{
@@ -1143,13 +1421,15 @@ def export_birthday_calendar_html(
       gap: 16px;
     }}
 
+    /* Monatskarten mit saisonalen Akzenten */
     .month-card {{
-      background: var(--box-fill);
-      border: 1px solid var(--box-outline);
-      border-top: 4px solid var(--accent);
-      border-radius: 10px;
-      padding: 14px 16px;
-      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.04);
+      background-color: var(--box-fill);
+      background-image: linear-gradient(180deg, var(--s-wash) 0%, transparent 55%);
+      border: 1px solid var(--s-border);
+      border-top: 4px solid var(--s-accent);
+      border-radius: var(--card-radius);
+      padding: 13px 15px;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.045);
       break-inside: avoid;
       page-break-inside: avoid;
       display: flex;
@@ -1160,26 +1440,43 @@ def export_birthday_calendar_html(
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding-bottom: 8px;
-      margin-bottom: 8px;
-      border-bottom: 1px solid var(--box-shadow);
+      gap: 8px;
+      padding: 7px 10px;
+      margin: -4px -5px 10px;
+      border-radius: var(--card-radius);
+      background: linear-gradient(120deg, var(--s-head) 0%, var(--s-head-2) 100%);
+      border-bottom: 1px dashed var(--s-div);
+    }}
+
+    .month-title-wrap {{
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }}
+
+    .season-icon {{
+      font-size: 1.08rem;
+      line-height: 1;
+      flex-shrink: 0;
     }}
 
     .month-head h2 {{
       margin: 0;
-      font-size: 1.15rem;
+      font-size: 1.12rem;
       color: var(--text);
     }}
 
     .month-count {{
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 0.75rem;
-      font-weight: 600;
-      padding: 2px 8px;
-      border-radius: 999px;
-      background: var(--bg);
-      border: 1px solid var(--box-shadow);
-      color: var(--subtext);
+      font-size: 0.74rem;
+      font-weight: 700;
+      padding: 2px 9px;
+      border-radius: var(--pill-radius);
+      background: var(--box-fill);
+      border: 1px solid var(--s-pill-border);
+      color: var(--s-pill-fg);
+      flex-shrink: 0;
     }}
 
     .cal-list {{
@@ -1190,11 +1487,11 @@ def export_birthday_calendar_html(
 
     .cal-item {{
       display: grid;
-      grid-template-columns: 32px 1fr;
-      gap: 8px;
-      align-items: baseline;
-      padding: 5px 0;
-      border-bottom: 1px dotted var(--box-shadow);
+      grid-template-columns: 38px 26px 1fr;
+      gap: 7px;
+      align-items: center;
+      padding: 6px 0;
+      border-bottom: 1.5px dotted var(--s-div);
       font-size: 0.9rem;
     }}
 
@@ -1205,9 +1502,36 @@ def export_birthday_calendar_html(
     .cal-day {{
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       font-weight: 700;
-      font-size: 0.84rem;
-      color: var(--accent);
-      text-align: right;
+      font-size: 0.76rem;
+      color: var(--s-pill-fg);
+      background: var(--s-pill);
+      border: 1px solid var(--s-pill-border);
+      border-radius: var(--pill-radius);
+      padding: 2px 6px;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }}
+
+    .cal-avatar {{
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 1.5px solid;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 0.62rem;
+      font-weight: 700;
+      line-height: 1;
+      flex-shrink: 0;
+    }}
+
+    .cal-avatar-anniv {{
+      background: var(--couple-pill-bg);
+      border-color: var(--couple-color);
+      color: var(--couple-color);
+      font-size: 0.74rem;
     }}
 
     .cal-main {{
@@ -1219,21 +1543,33 @@ def export_birthday_calendar_html(
     .cal-name {{
       font-weight: 600;
       color: var(--text);
+      line-height: 1.28;
+    }}
+
+    .cal-icon {{
+      font-size: 0.86em;
+      vertical-align: baseline;
     }}
 
     .cal-meta {{
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: 0.78rem;
+      font-size: 0.76rem;
       color: var(--subtext);
     }}
 
-    .is-anniversary .cal-day,
+    .is-anniversary .cal-day {{
+      background: var(--couple-pill-bg);
+      border-color: var(--couple-border);
+      color: var(--couple-color);
+    }}
+
     .anniv-sym {{
       color: var(--couple-color);
       font-weight: 700;
     }}
 
-    .is-deceased .cal-name {{
+    .is-deceased .cal-name,
+    .is-deceased .cal-avatar {{
       opacity: 0.78;
     }}
 
@@ -1241,13 +1577,13 @@ def export_birthday_calendar_html(
       font-style: italic;
       font-size: 0.85rem;
       color: var(--subtext);
-      padding: 10px 0;
+      padding: 12px 0;
       text-align: center;
       opacity: 0.75;
     }}
 
     .cal-footer {{
-      margin-top: 20px;
+      margin-top: 22px;
       text-align: center;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       font-size: 0.8rem;
@@ -1261,20 +1597,34 @@ def export_birthday_calendar_html(
     }}
 
     @media (max-width: 600px) {{
+      body {{
+        padding: 14px;
+      }}
+      .cal-header {{
+        padding: 20px 24px;
+      }}
+      .cal-corner {{
+        width: 44px;
+        height: 44px;
+      }}
       .months-grid {{
         grid-template-columns: 1fr;
       }}
     }}
 
-    @media print {{
+    @media print {{{dark_print_override}
       @page {{
         size: A4 landscape;
-        margin: 10mm;
+        margin: 9mm;
+      }}
+      .no-print {{
+        display: none !important;
       }}
       body {{
         padding: 0;
         background: #ffffff;
-        font-size: 9.5pt;
+        background-image: none;
+        font-size: 9pt;
         -webkit-print-color-adjust: exact;
         print-color-adjust: exact;
       }}
@@ -1282,9 +1632,13 @@ def export_birthday_calendar_html(
         max-width: none;
       }}
       .cal-header {{
-        padding: 10px 16px;
+        padding: 10px 48px;
         margin-bottom: 10px;
         box-shadow: none;
+      }}
+      .cal-corner {{
+        width: 46px;
+        height: 46px;
       }}
       .cal-header h1 {{
         font-size: 1.45rem;
@@ -1297,9 +1651,27 @@ def export_birthday_calendar_html(
         padding: 8px 10px;
         box-shadow: none;
       }}
+      .month-head {{
+        padding: 4px 7px;
+        margin: -2px -3px 6px;
+      }}
       .cal-item {{
+        grid-template-columns: 34px 22px 1fr;
+        gap: 5px;
         padding: 3px 0;
-        font-size: 8.5pt;
+        font-size: 8.2pt;
+      }}
+      .cal-avatar {{
+        width: 20px;
+        height: 20px;
+        font-size: 0.56rem;
+      }}
+      .cal-day {{
+        font-size: 0.72rem;
+        padding: 1px 4px;
+      }}
+      .cal-meta {{
+        font-size: 0.7rem;
       }}
     }}
   </style>
@@ -1307,9 +1679,14 @@ def export_birthday_calendar_html(
 <body>
   <main class="wall-calendar">
     <header class="cal-header">
+      <div class="cal-corner tl">{corner_svg}</div>
+      <div class="cal-corner tr">{corner_svg}</div>
+      <div class="cal-corner bl">{corner_svg}</div>
+      <div class="cal-corner br">{corner_svg}</div>
       <div class="cal-kicker">Jahres-Wandkalender</div>
       <h1>{html.escape(title)}</h1>
       <div class="cal-sub">{html.escape(subtitle)}</div>
+      <button type="button" class="no-print cal-print-btn" onclick="window.print()">&#x1F5A8; Kalender drucken</button>
     </header>
     <div class="months-grid">
       {"".join(month_cards_html)}
