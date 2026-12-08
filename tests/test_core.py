@@ -23,6 +23,7 @@ from stammbaum.ai_assistant import (
     generate_chronicle_html,
     load_ai_config,
     merge_extracted_into_tree,
+    parse_design_proposal_text,
     save_ai_config,
     suggest_ai_design,
 )
@@ -1662,7 +1663,7 @@ class TestV13DynamicLayoutsAndSplitters(unittest.TestCase):
 class TestV13ArtisticPdfAndSvgExport(unittest.TestCase):
     def test_all_six_artworks_and_connector_styles_in_pdf_and_svg(self):
         tree = build_sample_tree()
-        self.assertEqual(len(ARTWORK_STYLES), 6)
+        self.assertEqual(len(ARTWORK_STYLES), 7)
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             for art in ARTWORK_STYLES:
@@ -2061,6 +2062,72 @@ class TestV14Features(unittest.TestCase):
             pos_noah = html_branch.index("Noah Klein")
             self.assertLess(pos_berta_br, pos_mia)
             self.assertLess(pos_mia, pos_noah)
+
+
+class TestV15DynamicDesignAndBrandingFreeExports(unittest.TestCase):
+    def test_parse_design_proposal_text_paste_json(self):
+        tree = build_sample_tree()
+        payload = {
+            "name": "Familie Mustermann \u2013 Festlich",
+            "rationale": "Per Paste uebernommen.",
+            "motto": "Gemeinsam stark",
+            "monogram": "M",
+            "artwork": "festlich",
+            "connector_style": "curved",
+            "layout_style": "classic",
+            "card_style": "modern",
+            "card_radius": 10.0,
+            "theme": {"accent": "#aa3344", "bg": "#fff8f0"},
+        }
+        fenced = "```json\n" + json.dumps(payload) + "\n```"
+        prop = parse_design_proposal_text(fenced, tree)
+        self.assertEqual(prop["artwork"], "festlich")
+        self.assertEqual(prop["connector_style"], "curved")
+        self.assertEqual(prop["theme"]["accent"], "#aa3344")
+        self.assertEqual(prop["theme"]["bg"], "#fff8f0")
+        self.assertIn("motto", prop)
+        with self.assertRaises(ValueError):
+            parse_design_proposal_text("kein json", tree)
+        with self.assertRaises(ValueError):
+            parse_design_proposal_text("[1, 2, 3]", tree)
+
+    def test_festlich_artwork_in_pdf_and_svg(self):
+        tree = build_sample_tree()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            pdf_out = tmp_path / "festlich.pdf"
+            export_view(tree, pdf_out, view="all", mode="fit", theme_name="Klassisch", artwork="festlich")
+            self.assertTrue(pdf_out.read_bytes().startswith(b"%PDF-1.4"))
+            svg_out = tmp_path / "festlich.svg"
+            export_svg(tree, svg_out, view="all", theme_name="Klassisch", artwork="festlich")
+            self.assertIn("poster-artwork", svg_out.read_text(encoding="utf-8"))
+
+    def test_exports_do_not_contain_software_name(self):
+        tree = build_sample_tree()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            pdf_out = tmp_path / "b.pdf"
+            export_view(tree, pdf_out, view="all", mode="fit", theme_name="Klassisch")
+            svg_out = tmp_path / "b.svg"
+            export_svg(tree, svg_out, view="all", theme_name="Klassisch")
+            svg_text = svg_out.read_text(encoding="utf-8")
+            self.assertNotIn("Gideon's Stammbaum", svg_text)
+            self.assertNotIn("GideonsStammbaum", svg_text)
+            self.assertIn("Familienstammbaum</text>", svg_text)
+            chron = generate_chronicle_html(tree, tmp_path / "c.html", config=None, use_ai=False)
+            html_text = chron.read_text(encoding="utf-8")
+            self.assertNotIn("Gideon&rsquo;s Stammbaum", html_text)
+            self.assertNotIn("zusammengestellt mit", html_text)
+            cal_html = export_birthday_calendar_html(tree, tmp_path / "cal.html")
+            cal_text = cal_html.read_text(encoding="utf-8")
+            self.assertNotIn("Gideon&rsquo;s Stammbaum", cal_text)
+            self.assertNotIn("Erstellt mit", cal_text)
+            ics_path = export_birthdays_ics(tree, tmp_path / "b.ics")
+            ics = ics_path.read_text(encoding="utf-8")
+            self.assertNotIn("Gideon's Stammbaum", ics)
+            ged = export_gedcom(tree)
+            self.assertNotIn("Gideon's Stammbaum", ged)
+            self.assertNotIn("GIDEONS_STAMMBAUM", ged)
 
 
 if __name__ == "__main__":

@@ -4,11 +4,20 @@ Windows-Desktop-Software zum einfachen Erfassen, Gestalten und Drucken des eigen
 
 ## Installation unter Windows (empfohlen)
 
-1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.4.0.exe`** herunterladen.
+1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.5.0.exe`** herunterladen.
 2. Doppelklicken und dem Installations-Assistenten folgen (keine Python-Installation und standardmäßig keine Administratorrechte nötig).
 3. Über das Startmenü oder die Desktop-Verknüpfung starten.
 
 Alternativ steht im Release auch eine **Portable-ZIP-Version** bereit (einfach entpacken und `GideonsStammbaum.exe` starten).
+
+## Neu in Version 1.5.0
+
+- **Dynamischere Ansicht**: Sanfte Einblend-Animation beim Neuzeichnen des Baums (abschaltbar über **✨ Animationen** in der Werkzeugleiste).
+- **KI-Designvorschlag einfügen**: Im KI-Design-Dialog kann ein extern erstellter Designvorschlag (JSON aus dem KI-Chat) per Copy & Paste eingefügt und direkt in der Vorschau geprüft sowie übernommen werden (**📋 Einfügen & übernehmen**).
+- **Neues Poster-Artwork „Festlich“**: Konfetti & Funkeln – deterministisch aus dem Familien-Monogramm generiert – für die Kartenansicht, PDF, SVG und den Druck.
+- **Verbindungslinien klar erkennbar**: Alle Linien (Ansicht, PDF, SVG) erhalten einen hellen Halo und stechen so zuverlässig vom Hintergrund und von Karten ab.
+- **Hochzeitsdatum, Zwillinge & Relations-Badges immer sichtbar**: Die Badges (`oo 12.06.1974`, „Zwillinge“, „adopt.“ …) werden in Ansicht, PDF und SVG erst nach allen Personenkarten gezeichnet und können nicht mehr verdeckt werden. Inhalte von Checkboxen im Editor (z. B. Geburtsvorname, aktueller Familienname) scrollen automatisch in den sichtbaren Bereich.
+- **Kein Software-Name in Ausdrucken & Exporten**: PDF, SVG, HTML-Familienchronik, Geburtstagskalender (`.ics` & HTML) und GEDCOM-Export erscheinen ohne Produktnamen; Standard-Titel im Druckdialog ist „Familienstammbaum“.
 
 ## Neu in Version 1.4.0
 

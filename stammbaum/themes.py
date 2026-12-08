@@ -55,6 +55,7 @@ ARTWORK_STYLES: list[str] = [
     "floral",
     "vintage",
     "celestial",
+    "festlich",
     "minimal",
 ]
 

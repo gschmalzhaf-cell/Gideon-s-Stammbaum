@@ -52,8 +52,8 @@ def from_gedcom_date(text: str) -> str:
 def export_gedcom(tree: FamilyTree) -> str:
     lines = [
         "0 HEAD",
-        "1 SOUR GIDEONS_STAMMBAUM",
-        "2 NAME Gideon's Stammbaum",
+        "1 SOUR FAMILIENSTAMMBAUM",
+        "2 NAME Familienstammbaum",
         "1 GEDC",
         "2 VERS 5.5.1",
         "2 FORM LINEAGE-LINKED",

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release-Version (z. B. 1.4.0)"
+        description: "Release-Version (z. B. 1.5.0)"
         required: false
-        default: "1.4.0"
+        default: "1.5.0"
 
 permissions:
   contents: write
@@ -29,7 +29,7 @@ jobs:
             $version = $tag.TrimStart("v")
           } else {
             $version = "${{ inputs.version }}"
-            if (-not $version) { $version = "1.4.0" }
+            if (-not $version) { $version = "1.5.0" }
             $tag = "v$version"
           }
           echo "version=$version" >> $env:GITHUB_OUTPUT
@@ -110,12 +110,15 @@ jobs:
           ### Alternative: Portable Version
           - **``Gideons-Stammbaum-$ver-Windows-Portable.zip``** entpacken und ``GideonsStammbaum.exe`` direkt starten.
 
-          ### Neu in v1.4.0
-          - **Geburtstagsliste & Geburtstagskalender (2 Tabs):** Direkter Schnellzugriff über **🎂 Kalender** in der Werkzeugleiste mit den beiden Ansichten *Nächste Geburtstage & Jubiläen* sowie *Jahres-Geburtstagsliste (Jan – Dez)*, optionaler Gedenktage-Anzeige für verstorbene Personen, Doppelklick-Sprung zur Person, **druckbarem HTML-Wandkalender** im aktiven Theme sowie **``.ics``-Export** (RFC 5545) für Outlook, Apple Kalender und Google Kalender
-          - **Mausrad-Scrollen in allen Editor-Tabs:** Sanftes und zuverlässiges Scrollen mit dem Mausrad in allen Editor-Reitern inklusive *Familie & Ereignisse*, ohne das Zoomen auf der Stammbaum-Zeichenfläche zu stören
-          - **Strikte Altersreihenfolge (Älteste → Jüngste):** Kinder werden überall konsequent vom ältesten zum jüngsten Kind sortiert – in allen Layouts (*Klassisch*, *Lebensbaum*, *Kompakt quer*, *Fächer/Kreis*, *Sanduhr*), in den Zweig-Seiten des Familienbuchs, im Editor und in der Familienchronik (Zwillinge bleiben dabei als Gruppe beisammen)
-          - **Hauptfamilie & KI-Erzählung ab Patriarch & Matriarchin:** Die Hauptansicht sowie KI- und Offline-Familienchroniken beginnen immer beim ältesten Gründungspaar (Patriarch & Matriarchin) und erzählen Generation für Generation vom ältesten zum jüngsten Kind; bei gewähltem Nebenzweig startet die Darstellung direkt bei der gewählten Fokus-Person bzw. deren Paar
+          ### Neu in v1.5.0
+          - **Dynamische Ansicht:** Sanfte Einblend-Animation beim Neuzeichnen (abschaltbar per Animationen-Schalter in der Werkzeugleiste)
+          - **KI-Designvorschlag einfuegen:** Extern erstelltes Design-JSON per Copy & Paste direkt im KI-Design-Dialog uebernehmen
+          - **Neues Artwork "Festlich":** Konfetti & Funkeln (deterministisch aus dem Monogramm generiert) fuer Karte, PDF, SVG und Druck
+          - **Verbindungslinien klar erkennbar:** Heller Halo unter allen Linien in Ansicht, PDF und SVG
+          - **Hochzeitsdatum-, Zwillings- & Relations-Badges immer sichtbar:** Werden in Ansicht, PDF und SVG erst nach allen Karten gezeichnet; Checkbox-Inhalte im Editor scrollen automatisch in den sichtbaren Bereich
+          - **Kein Software-Name mehr in Ausdrucken & Exporten:** PDF, SVG, HTML-Familienchronik, Geburtstagskalender (.ics & HTML) und GEDCOM ohne Produktnamen
 
+          
           ### Weitere Highlights (v1.1.0 – v1.3.0)
           - **Verspieltes Poster- & Karten-Design, 14 Themes & KI-Designvorschlag:** Abgerundete Personenkarten, Monogramm-Avatare, geschwungene Verbindungslinien, 6 dekorative Artworks, 4 dynamische Layouts, automatisches Hoch-/Querformat und intelligente Seitenaufteilung (Familienbuch, Generationen, Poster-Kacheln)
           - **Modernisiertes App-Design & Dark Mode:** Einheitliche Oberfläche passend zu allen Themes – inklusive echtem Dark Mode für *Modern* und *Nachthimmel*
