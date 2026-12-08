@@ -4,7 +4,7 @@ Windows-Desktop-Software zum einfachen Erfassen, Gestalten und Drucken des eigen
 
 ## Installation unter Windows (empfohlen)
 
-1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.0.0.exe`** herunterladen.
+1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.1.0.exe`** herunterladen.
 2. Doppelklicken und dem Installations-Assistenten folgen (keine Python-Installation und standardmäßig keine Administratorrechte nötig).
 3. Über das Startmenü oder die Desktop-Verknüpfung starten.
 
@@ -26,26 +26,47 @@ pythonw main.py
 - **Stammbaum erfassen**: Personen mit Vorname, **Geburtsname**, **Familienname**,
   Titel, Spitzname, Geschlecht, Geburts-/Sterbedatum und -ort, Notizen und beliebig
   vielen weiteren Ereignissen (Hochzeit, Scheidung, Adoption, Umzug, Beruf …).
-- **Beziehungen & Familien**: Partner, Kinder und Elternteile per Klick oder
-  Rechtsklick-Kontextmenü anlegen; Hochzeits- und Scheidungsdaten direkt pro
-  Partnerschaft bearbeitbar; mehrere Partner/Ehen pro Person möglich.
+- **Flexible Eltern- & Beziehungsverwaltung**:
+  - Beliebige zwei (oder ein) Elternteile pro Kind zuordnen – **auch unverheiratete
+    Eltern**, Patchwork-Familien, Alleinerziehende sowie **Adoptiv-, Pflege- und
+    Stiefkinder** (`Eltern festlegen / ändern…` im Editor & Kontextmenü).
+  - Beziehungsarten pro Partnerschaft: *Verheiratet (`oo`)*, *Unverheiratet / Eltern (`♥`)*,
+    *Lebenspartnerschaft (`∞`)*, *Geschieden (`o|o`)*, *Getrennt (`o/o`)* und *Verwitwet (`†`)*
+    mit eigener Linienart, Farbcodierung und Legende.
+  - Vorhandene Personen nachträglich als Partner oder Kinder verknüpfen.
 - **Foto je Person**: JPG, PNG, GIF, BMP, WEBP als Foto hinterlegen – sichtbar
-  im Editor, auf der Stammbaum-Karte und im PDF-Ausdruck.
-- **Designauswahl**: 6 abgestimmte Themes (*Klassisch, Modern, Natur, Elegant,
-  Pergament, Ozean*).
-- **Frei wählbarer Hintergrund**: Beliebige Hintergrundfarbe per Farbdialog oder
-  eigenes Hintergrundbild.
-- **Druck / Export als PDF & SVG**: Poster (A0–A3, auf 1 Seite eingepasst), Buch
-  (A4/A5/US-Letter, mehrseitig gekachelt) oder **beliebiges Format in mm** im
-  Hoch- oder Querformat; direkter Aufruf des Windows-Druckdialogs.
-- **Teilbaum-Ansicht und -Druck**: Ansicht und Export begrenzbar auf alle
-  Nachfahren, alle Vorfahren oder einen Nebenzweig ab der ausgewählten Person.
-- **Komfortfunktionen**: Rückgängig/Wiederholen (`Strg+Z` / `Strg+Y`), stufenloser
-  Zoom & Einpassen, Suche/Personenliste (`Strg+F`), chronologischer Zeitstrahl,
-  Familienstatistik, Dokumenten-/Urkundenarchiv, Beispiel-Stammbaum.
-- **Sicherheit & Austausch**: JSON-Speicherformat mit automatischen Backups,
+  im Editor, auf der Stammbaum-Karte, in der HTML-Chronik und im PDF-Ausdruck.
+- **12 künstlerische Designs & 5 Kartenstile**: *Klassisch, Modern, Natur, Elegant,
+  Pergament, Ozean, Königlich, Aquarell, Nachthimmel, Kirschblüte, Bauhaus* und
+  *Antik-Urkunde* mit individuellen Kartenstilen (`classic`, `modern`, `double_border`,
+  `banner`, `ornate`) sowie frei wählbarer Hintergrundfarbe oder eigenem Hintergrundbild.
+- **Ansichten inkl. Sanduhr-Ansicht**: Gesamter Stammbaum, Nachfahren, Vorfahren,
+  **Sanduhr-Ansicht (Vorfahren + Nachfahren ab Auswahl)** und Nebenzweig – direkt
+  auf der Karte sowie im PDF-/SVG-Export.
+- **Druck / Export als PDF, SVG & HTML-Familienchronik**: Poster (A0–A3, auf 1 Seite
+  eingepasst), Buch (A4/A5/US-Letter, mehrseitig gekachelt) oder **beliebiges Format
+  in mm** im Hoch- oder Querformat; druckfertiges **HTML-Familienchronik-Buch** mit
+  Deckblatt, Inhaltsverzeichnis, Personenkarten und Zeitstrahl.
+- **Analyse-Werkzeuge**:
+  - **Verwandtschaftsrechner**: Berechnet den Verwandtschaftsgrad beliebiger zwei
+    Personen inkl. klickbarem Verbindungspfad.
+  - **Plausibilitätsprüfung**: Erkennt Datumsfehler, ungewöhnliche Eltern-Alter,
+    mögliche Duplikate und isolierte Personen (Doppelklick springt zur Person).
+  - **Geburtstags- & Jubiläumskalender**: Zeigt anstehende Geburtstage und
+    Hochzeitsjubiläen (inkl. Namen wie Silber-/Goldhochzeit).
+- **KI-Assistent (Mistral / Gemini / Antigravity)**:
+  - **KI-Schnellerfassung**: Freitext-Beschreibungen automatisch in Personen und
+    Familien strukturieren und mit Vorschau & Undo übernehmen.
+  - **KI-Biografie**: Formuliert aus den erfassten Daten einer Person eine
+    einfühlsame Kurzbiografie für die Notizen.
+  - **KI-angereicherte Familienchronik**: Optionales Vorwort und Erzähltexte für
+    das HTML-Buch.
+- **Komfort, Sicherheit & Portabilität**: Rückgängig/Wiederholen (`Strg+Z` / `Strg+Y`),
+  stufenloser Zoom & Einpassen, Suche/Personenliste (`Strg+F`), chronologischer
+  Zeitstrahl, Familienstatistik, Dokumenten-/Urkundenarchiv, JSON mit automatischen
+  Backups, **Portables Medien-Paket (`.stammbaum.zip`)** inkl. aller Fotos/Dokumente,
   optionaler Kennwortschutz (`*.stammbaum.enc`, PBKDF2-HMAC-SHA256 + HMAC),
-  GEDCOM-Import/Export (Version 5.5.1), Deutsch & Englisch.
+  GEDCOM 5.5.1 Import/Export (inkl. `_RELTYPE` & `PEDI`), Deutsch & Englisch.
 
 ## Aufbau
 
@@ -54,15 +75,18 @@ main.py                  Einstiegspunkt (inkl. Datei-Parameter)
 assets/                  Windows-Anwendungssymbol (icon.ico / icon.png)
 packaging/installer.iss  Inno-Setup-Skript für den Windows-Installer
 stammbaum/
-  app.py                 Tkinter-GUI (Karte, Tab-Editor, Dialoge, Undo/Redo)
-  model.py               Datenmodell, Teilbaum-Filter & JSON-Persistenz
-  layout.py              Nachfahren- & Ahnen-Layout mit orthogonalen Linien
-  pdfexport.py           PDF- & SVG-Export (Poster/Buch/Benutzerdefiniert/Teilbaum)
-  gedcom.py              GEDCOM-Import/Export
+  app.py                 Tkinter-GUI (Karte, 12 Themes, Tab-Editor, Dialoge, Undo/Redo)
+  model.py               Datenmodell, flexible Beziehungen, Teilbaum-Filter & JSON
+  layout.py              Nachfahren-, Ahnen- & Sanduhr-Layout mit orthogonalen Linien
+  pdfexport.py           PDF- & SVG-Export (Poster/Buch/Benutzerdefiniert/Sanduhr/Legende)
+  analysis.py            Verwandtschaftsrechner, Plausibilitätsprüfung & Kalender
+  ai_assistant.py        KI-Bridge (Mistral/Gemini/Antigravity) & HTML-Familienchronik
+  bundle.py              Portables Medien-Paket (.stammbaum.zip) Export & Import
+  gedcom.py              GEDCOM-Import/Export (inkl. Beziehungs- & Kind-Typen)
   crypto.py              Kennwortschutz (PBKDF2 + HMAC)
   stats.py               Statistik + Zeitstrahl
   i18n.py                Sprachpakete (Deutsch/Englisch)
-  themes.py              6 Designs + Seitenformate
+  themes.py              12 Designs, 5 Kartenstile, Beziehungs-Visuals & Seitenformate
 tests/test_core.py       Unit-Tests
 examples/                Beispiel-Stammbaum (Musterfamilie)
 ```

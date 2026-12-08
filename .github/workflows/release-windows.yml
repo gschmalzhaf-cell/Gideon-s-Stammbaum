@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release-Version (z. B. 1.0.0)"
+        description: "Release-Version (z. B. 1.1.0)"
         required: false
-        default: "1.0.0"
+        default: "1.1.0"
 
 permissions:
   contents: write
@@ -29,7 +29,7 @@ jobs:
             $version = $tag.TrimStart("v")
           } else {
             $version = "${{ inputs.version }}"
-            if (-not $version) { $version = "1.0.0" }
+            if (-not $version) { $version = "1.1.0" }
             $tag = "v$version"
           }
           echo "version=$version" >> $env:GITHUB_OUTPUT
@@ -100,22 +100,32 @@ jobs:
           $setup = "dist\release\Gideons-Stammbaum-Setup-$ver.exe"
           $zip = "dist\release\Gideons-Stammbaum-$ver-Windows-Portable.zip"
           $notes = @"
-          ## Gideon's Stammbaum $ver – Erster Windows-Release
+          ## Gideon's Stammbaum $ver – Windows-Release
 
           ### Einfache Installation (empfohlen)
-          1. **`Gideons-Stammbaum-Setup-$ver.exe`** herunterladen und doppelklicken.
+          1. **``Gideons-Stammbaum-Setup-$ver.exe``** herunterladen und doppelklicken.
           2. Den kurzen Installations-Assistenten abschließen (keine Python-Installation und keine Administratorrechte erforderlich).
           3. **Gideon's Stammbaum** über das Startmenü oder die Desktop-Verknüpfung starten!
 
           ### Alternative: Portable Version
-          - **`Gideons-Stammbaum-$ver-Windows-Portable.zip`** entpacken und `GideonsStammbaum.exe` direkt starten.
+          - **``Gideons-Stammbaum-$ver-Windows-Portable.zip``** entpacken und ``GideonsStammbaum.exe`` direkt starten.
 
-          ### Highlights
-          - Stammbaum erfassen mit Vornamen, Geburtsnamen, Familiennamen, Titel, Spitzname, Geburts-/Sterbedaten & -orten, Notizen sowie beliebigen Lebens- und Familienereignissen (Hochzeit, Scheidung, Adoption u. v. m.)
-          - Fotos in allen gängigen Formaten (JPG, PNG, GIF, BMP, WEBP) – auf der Karte, im Editor und im PDF-Ausdruck
-          - 6 Design-Themes (Klassisch, Modern, Natur, Elegant, Pergament, Ozean) + frei wählbare Hintergrundfarbe oder eigenes Hintergrundbild
+          ### Neu in v1.1.0
+          - **Flexible Elternzuordnung pro Kind:** Beliebige Elternpaare auch für unverheiratete Paare sowie Unterscheidung nach leiblichen Eltern, Adoption, Pflege- und Stiefeltern
+          - **Erweiterte visuelle Beziehungstypen:** Klare Linienstile, Symbole und Legende für alle Partnerschafts- und Eltern-Kind-Beziehungen (inkl. PDF- & SVG-Export)
+          - **12 kreative Design-Themes mit 5 Kartenstilen:** Von Klassisch, Modern, Natur und Pergament bis Königlich, Nachthimmel u. v. m. – plus frei wählbare Hintergrundfarbe oder eigenes Hintergrundbild
+          - **KI-Assistent (Mistral, Google Gemini & Antigravity):** Freitext-Schnellerfassung direkt aus Familienbeschreibungen, automatische HTML-Familienchronik sowie Biografie-Entwurf pro Person
+          - **Sanduhr-Ansicht:** Vorfahren und Nachfahren einer Person gleichzeitig in einer kompakten Übersicht darstellen und drucken
+          - **Verwandtschaftsrechner:** Automatische Berechnung des Verwandtschaftsgrades und Pfades zwischen beliebigen Personen
+          - **Plausibilitätsprüfung:** Automatische Prüfung auf unlogische Daten, Altersabstände oder fehlende Verknüpfungen
+          - **Geburtstags- & Jubiläumskalender:** Übersicht aller anstehenden Geburtstage, Hochzeits- und Gedenktage
+          - **Portables Medien-Paket (``.stammbaum.zip``):** Stammbaum inkl. aller Fotos und Dokumente in einer einzigen Datei sichern und teilen
+
+          ### Bewährte Kernfunktionen
+          - Umfangreiche Personenerfassung (Vornamen, Geburts- & Familiennamen, Titel, Spitzname, Daten, Orte, Notizen, Lebens- & Familienereignisse)
+          - Fotos in allen gängigen Formaten (JPG, PNG, GIF, BMP, WEBP) auf der Karte, im Editor und im PDF-Ausdruck
           - Ausdruck & Export als **PDF** (Poster A0–A3, Buch A4/A5/US-Letter oder **beliebiges Format in mm**, Hoch-/Querformat) sowie **SVG**
-          - Ansicht & Druck begrenzbar auf Nachfahren, Vorfahren oder Nebenzweig ab ausgewählter Person
+          - Ansicht & Druck begrenzbar auf Nachfahren, Vorfahren, Sanduhr oder Nebenzweig ab ausgewählter Person
           - Rückgängig/Wiederholen, Suche, Zeitstrahl, Statistik, Dokumentenarchiv, GEDCOM-Import/Export, automatische Backups und optionaler Kennwortschutz
           "@
           gh release create $tag $setup $zip --title "Gideon's Stammbaum $ver (Windows)" --notes $notes

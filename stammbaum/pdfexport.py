@@ -2,7 +2,8 @@
 
 Erzeugt mehrseitige PDFs im Poster-, Buch- oder benutzerdefinierten Format
 (mit WinAnsiEncoding für deutsche Umlaute und Sonderzeichen wie †, „, “).
-Zeichnet Personen-Karten, orthogonale Verbindungslinien, Hochzeitsjahre,
+Zeichnet Personen-Karten (mit Theme-Kartenstilen), orthogonale Verbindungslinien
+(durchgezogen, gestrichelt, gepunktet, doppelt), Beziehungs-Badges, Legende,
 Hintergrundfarbe und Fotos (mit Pillow für alle Bildformate, ohne Pillow
 direkt für JPEGs). Zusätzlich: verlustfreier SVG-Export.
 """
@@ -16,9 +17,9 @@ import zlib
 from html import escape as html_escape
 from pathlib import Path
 
-from .layout import BOX_W, BOX_H, Layout, layout_for_view
+from .layout import BOX_W, BOX_H, Edge, Layout, layout_for_view
 from .model import FamilyTree
-from .themes import PAGE_SIZES, get_theme
+from .themes import PAGE_SIZES, RELATION_VISUALS, get_theme
 
 try:
     from PIL import Image as _PILImage
@@ -51,6 +52,19 @@ def _esc_winansi(text: str) -> str:
     return "".join(out)
 
 
+def _pdf_safe_label(text: str) -> str:
+    """Ersetzt Nicht-WinAnsi-Beziehungssymbole durch PDF-kompatible Zeichen."""
+    if not text:
+        return text
+    out = text
+    for spec in RELATION_VISUALS.values():
+        sym = spec.get("symbol", "")
+        pdf_sym = spec.get("pdf_symbol", sym)
+        if sym and sym != pdf_sym and sym in out:
+            out = out.replace(sym, pdf_sym)
+    return out
+
+
 def _truncate_text(text: str, max_width: float, font_size: float) -> str:
     if not text or max_width <= 0:
         return ""
@@ -59,6 +73,19 @@ def _truncate_text(text: str, max_width: float, font_size: float) -> str:
     if len(text) <= max_chars:
         return text
     return text[: max_chars - 1].rstrip() + "…"
+
+
+def _edge_color(edge: Edge, theme: dict) -> str:
+    rel = getattr(edge, "relation_type", "") or ""
+    if edge.kind == "couple":
+        if rel in ("divorced", "separated"):
+            return theme.get("couple_divorced", theme["line"])
+        if rel == "unmarried":
+            return theme.get("couple_unmarried", theme["accent"])
+        return theme.get("couple_married", theme["accent"])
+    if rel in ("adopted", "foster", "step"):
+        return theme.get("couple_unmarried", theme["accent"])
+    return theme["line"]
 
 
 def _load_photo_as_jpeg(path: str, max_px: int = 160) -> tuple[bytes, int, int] | None:
@@ -135,10 +162,42 @@ class PDF:
         y2: float,
         color: str = "#000000",
         lw: float = 1.0,
+        style: str = "solid",
     ) -> None:
         r, g, b = _hex_to_rgb(color)
-        self.pages[-1]["stream"].append(
-            f"{r:.3f} {g:.3f} {b:.3f} RG {_fmt(lw)} w {_fmt(x1)} {_fmt(y1)} m {_fmt(x2)} {_fmt(y2)} l S"
+        s = self.pages[-1]["stream"]
+        if style == "double":
+            dx = x2 - x1
+            dy = y2 - y1
+            length = math.hypot(dx, dy)
+            if length > 0.01:
+                off = max(1.1, lw * 0.85)
+                nx = -dy / length * off
+                ny = dx / length * off
+                sub_lw = max(0.5, lw * 0.65)
+                s.append(
+                    f"{r:.3f} {g:.3f} {b:.3f} RG {_fmt(sub_lw)} w "
+                    f"{_fmt(x1 + nx)} {_fmt(y1 + ny)} m {_fmt(x2 + nx)} {_fmt(y2 + ny)} l S"
+                )
+                s.append(
+                    f"{r:.3f} {g:.3f} {b:.3f} RG {_fmt(sub_lw)} w "
+                    f"{_fmt(x1 - nx)} {_fmt(y1 - ny)} m {_fmt(x2 - nx)} {_fmt(y2 - ny)} l S"
+                )
+                return
+        if style == "dashed":
+            s.append(
+                f"q [4 3] 0 d {r:.3f} {g:.3f} {b:.3f} RG {_fmt(lw)} w "
+                f"{_fmt(x1)} {_fmt(y1)} m {_fmt(x2)} {_fmt(y2)} l S [] 0 d Q"
+            )
+            return
+        if style == "dotted":
+            s.append(
+                f"q [1.5 2] 0 d {r:.3f} {g:.3f} {b:.3f} RG {_fmt(lw)} w "
+                f"{_fmt(x1)} {_fmt(y1)} m {_fmt(x2)} {_fmt(y2)} l S [] 0 d Q"
+            )
+            return
+        s.append(
+            f"[] 0 d {r:.3f} {g:.3f} {b:.3f} RG {_fmt(lw)} w {_fmt(x1)} {_fmt(y1)} m {_fmt(x2)} {_fmt(y2)} l S"
         )
 
     def text(
@@ -290,6 +349,35 @@ def _jpeg_size(data: bytes) -> tuple[int, int]:
     return 1, 1
 
 
+def _draw_legend_pdf(pdf: PDF, margin: float, pw: float, theme: dict) -> None:
+    """Zeichnet eine kompakte Beziehungs-Legende unten links."""
+    items = [
+        ("Verheiratet", "solid", theme.get("couple_married", theme["accent"])),
+        ("Unverheiratet/Eltern", "dashed", theme.get("couple_unmarried", theme["accent"])),
+        ("Geschieden", "dotted", theme.get("couple_divorced", theme["line"])),
+        ("Adoptiert", "dashed", theme.get("line", "#666666")),
+    ]
+    box_h = 18.0
+    box_y = margin
+    box_w = min(pw - 2 * margin, 360.0)
+    if box_w < 120.0:
+        return
+    legend_bg = theme.get("header_bg", theme["box_fill"])
+    pdf.rect(margin, box_y, box_w, box_h, fill=legend_bg, stroke=theme["line"], lw=0.6)
+
+    cur_x = margin + 8.0
+    mid_y = box_y + box_h / 2.0
+    line_len = 14.0
+    font_size = 6.8
+    for label, style, col in items:
+        item_w = line_len + 4.0 + len(label) * font_size * 0.52 + 10.0
+        if cur_x + item_w > margin + box_w - 4.0:
+            break
+        pdf.line(cur_x, mid_y, cur_x + line_len, mid_y, col, 1.3, style=style)
+        pdf.text(cur_x + line_len + 4.0, mid_y - 2.3, label, font_size, theme["text"])
+        cur_x += item_w
+
+
 def render_tree_to_pdf(
     tree: FamilyTree,
     layout: Layout,
@@ -313,14 +401,16 @@ def render_tree_to_pdf(
     pdf = PDF()
     pw, ph = (max(page_size), min(page_size)) if landscape else page_size
     header_h = 38.0
+    legend_h = 24.0
     avail_w = max(pw - 2 * margin, 50.0)
-    avail_h = max(ph - 2 * margin - header_h, 50.0)
+    avail_h = max(ph - 2 * margin - header_h - legend_h, 50.0)
 
     if not layout.nodes:
         pdf.add_page(pw, ph)
         pdf.rect(0, 0, pw, ph, fill=page_bg)
-        pdf.text(margin, ph - margin - 16, title, 15, theme["text"], bold=True)
-        pdf.text(margin, ph - margin - 42, "Keine Personen vorhanden.", 11, theme["subtext"])
+        _draw_header(pdf, pw, ph, margin, title, theme, 1, 1)
+        pdf.text(margin, ph - margin - 52, "Keine Personen vorhanden.", 11, theme["subtext"])
+        _draw_legend_pdf(pdf, margin, pw, theme)
         pdf.save(path)
         return 1
 
@@ -336,7 +426,7 @@ def render_tree_to_pdf(
         pdf.add_page(pw, ph)
         pdf.rect(0, 0, pw, ph, fill=page_bg)
         _draw_header(pdf, pw, ph, margin, title, theme, 1, 1)
-        pdf.push_clip(margin - 2, margin - 2, avail_w + 4, avail_h + 4)
+        pdf.push_clip(margin - 2, margin + legend_h - 2, avail_w + 4, avail_h + 4)
 
         def to_x(x: float, _ox: float) -> float:
             return margin + extra_x + (x - layout_min_x) * scale
@@ -346,6 +436,7 @@ def render_tree_to_pdf(
 
         _draw_layout(pdf, tree, layout, theme, scale, to_x, to_y, 0.0, 0.0)
         pdf.pop_state()
+        _draw_legend_pdf(pdf, margin, pw, theme)
     else:
         # Kachelmodus (Buch / mehrseitiges Poster): lesbare 100-%-Skalierung (0.85 pt/px)
         scale = 0.85
@@ -367,9 +458,10 @@ def render_tree_to_pdf(
                 pdf.rect(0, 0, pw, ph, fill=page_bg)
                 page_no = row * cols + col + 1
                 _draw_header(pdf, pw, ph, margin, title, theme, page_no, total_pages)
-                pdf.push_clip(margin - 2, margin - 2, avail_w + 4, avail_h + 4)
+                pdf.push_clip(margin - 2, margin + legend_h - 2, avail_w + 4, avail_h + 4)
                 _draw_layout(pdf, tree, layout, theme, scale, to_x, to_y, off_x, off_y)
                 pdf.pop_state()
+                _draw_legend_pdf(pdf, margin, pw, theme)
 
     pdf.save(path)
     return len(pdf.pages)
@@ -385,13 +477,94 @@ def _draw_header(
     page_no: int,
     total: int,
 ) -> None:
-    pdf.text(margin, ph - margin - 16, title, 14, theme["text"], bold=True)
+    header_bg = theme.get("header_bg")
+    if header_bg:
+        pdf.rect(margin, ph - margin - 26, pw - 2 * margin, 24, fill=header_bg)
+    pdf.text(margin + 6, ph - margin - 18, title, 14, theme["text"], bold=True)
     if total > 1:
-        pdf.text(pw - margin - 72, ph - margin - 15, f"Seite {page_no}/{total}", 9, theme["subtext"])
+        pdf.text(pw - margin - 72, ph - margin - 16, f"Seite {page_no}/{total}", 9, theme["subtext"])
     pdf.line(margin, ph - margin - 26, pw - margin, ph - margin - 26, theme["line"], 0.9)
 
 
-def _draw_layout(pdf: PDF, tree: FamilyTree, layout: Layout, theme: dict, scale: float, to_x, to_y, off_x: float, off_y: float) -> None:
+def _draw_card_pdf(
+    pdf: PDF,
+    left: float,
+    bottom: float,
+    w: float,
+    h: float,
+    fill: str,
+    bar_color: str,
+    theme: dict,
+    scale: float,
+) -> tuple[float, float, float]:
+    """Zeichnet den Kartenrahmen gemäß theme['card_style'].
+
+    Gibt (content_left, content_bottom, content_height) zurück.
+    """
+    card_style = theme.get("card_style", "classic")
+    shadow = theme.get("box_shadow")
+    outline = theme["box_outline"]
+    accent = theme["accent"]
+
+    if card_style == "modern":
+        # Klare, flache Karte mit kräftigem linkem Farbstreifen
+        pdf.rect(left, bottom, w, h, fill=fill, stroke=outline, lw=max(0.6, 1.0 * scale))
+        bar_w = max(3.0, 6.5 * scale)
+        pdf.rect(left, bottom, bar_w, h, fill=bar_color)
+        return left + bar_w, bottom, h
+
+    if card_style == "banner":
+        if shadow:
+            pdf.rect(left + 2.0 * scale, bottom - 2.0 * scale, w, h, fill=shadow)
+        pdf.rect(left, bottom, w, h, fill=fill, stroke=outline, lw=max(0.6, 1.1 * scale))
+        banner_h = max(4.5, 9.5 * scale)
+        pdf.rect(left, bottom + h - banner_h, w, banner_h, fill=bar_color)
+        return left + 2.0 * scale, bottom, h - banner_h
+
+    if card_style in ("double_border", "ornate"):
+        if shadow:
+            pdf.rect(left + 2.0 * scale, bottom - 2.0 * scale, w, h, fill=shadow)
+        pdf.rect(left, bottom, w, h, fill=fill, stroke=outline, lw=max(0.7, 1.2 * scale))
+        inset = max(1.8, 3.2 * scale)
+        if w > inset * 4 and h > inset * 4:
+            pdf.rect(
+                left + inset,
+                bottom + inset,
+                w - 2 * inset,
+                h - 2 * inset,
+                stroke=accent,
+                lw=max(0.4, 0.7 * scale),
+            )
+        # Dekorative Eck-Akzente
+        corner = max(2.2, (4.2 if card_style == "ornate" else 3.0) * scale)
+        pdf.rect(left, bottom + h - corner, corner, corner, fill=accent)
+        pdf.rect(left + w - corner, bottom + h - corner, corner, corner, fill=accent)
+        pdf.rect(left, bottom, corner, corner, fill=accent)
+        pdf.rect(left + w - corner, bottom, corner, corner, fill=accent)
+        bar_w = max(1.8, 3.2 * scale)
+        pdf.rect(left + inset, bottom + inset, bar_w, max(1.0, h - 2 * inset), fill=bar_color)
+        return left + inset + bar_w, bottom + inset, max(1.0, h - 2 * inset)
+
+    # classic (Standard)
+    if shadow:
+        pdf.rect(left + 2.0 * scale, bottom - 2.0 * scale, w, h, fill=shadow)
+    pdf.rect(left, bottom, w, h, fill=fill, stroke=outline, lw=max(0.6, 1.1 * scale))
+    bar_w = max(2.0, 4.5 * scale)
+    pdf.rect(left, bottom, bar_w, h, fill=bar_color)
+    return left + bar_w, bottom, h
+
+
+def _draw_layout(
+    pdf: PDF,
+    tree: FamilyTree,
+    layout: Layout,
+    theme: dict,
+    scale: float,
+    to_x,
+    to_y,
+    off_x: float,
+    off_y: float,
+) -> None:
     photo_cache: dict[str, tuple[bytes, int, int] | None] = {}
 
     # 1. Verbindungslinien
@@ -399,11 +572,54 @@ def _draw_layout(pdf: PDF, tree: FamilyTree, layout: Layout, theme: dict, scale:
         x1, y1 = to_x(e.x1, off_x), to_y(e.y1, off_y)
         x2, y2 = to_x(e.x2, off_x), to_y(e.y2, off_y)
         lw = (1.8 if e.kind == "couple" else 1.2) * scale
-        pdf.line(x1, y1, x2, y2, theme["line"], max(0.6, lw))
+        edge_col = _edge_color(e, theme)
+        edge_style = getattr(e, "style", "solid") or "solid"
+        pdf.line(x1, y1, x2, y2, edge_col, max(0.6, lw), style=edge_style)
         if e.label:
-            mx = (x1 + x2) / 2
-            my = (y1 + y2) / 2 + 4 * scale
-            pdf.text_centered(mx, my, e.label, max(5.0, 7.5 * scale), theme["subtext"], max_width=40 * scale)
+            safe_lbl = _pdf_safe_label(e.label)
+            mx = (x1 + x2) / 2.0
+            fs = max(4.8, 7.0 * scale)
+            pill_w = max(18.0 * scale, (len(safe_lbl) * fs * 0.56) + 7.0 * scale)
+            pill_h = fs + 4.0 * scale
+            if e.kind == "couple":
+                py = (y1 + y2) / 2.0 + 4.0 * scale
+                pdf.rect(
+                    mx - pill_w / 2.0,
+                    py,
+                    pill_w,
+                    pill_h,
+                    fill=theme["box_fill"],
+                    stroke=edge_col,
+                    lw=max(0.4, 0.7 * scale),
+                )
+                pdf.text_centered(
+                    mx,
+                    py + 2.2 * scale,
+                    safe_lbl,
+                    fs,
+                    edge_col,
+                    bold=True,
+                    max_width=pill_w - 3.0 * scale,
+                )
+            else:
+                my = (y1 + y2) / 2.0
+                pdf.rect(
+                    mx - pill_w / 2.0,
+                    my - pill_h / 2.0,
+                    pill_w,
+                    pill_h,
+                    fill=theme["box_fill"],
+                    stroke=edge_col,
+                    lw=max(0.4, 0.6 * scale),
+                )
+                pdf.text_centered(
+                    mx,
+                    my - fs * 0.32,
+                    safe_lbl,
+                    fs,
+                    edge_col,
+                    max_width=pill_w - 2.0 * scale,
+                )
 
     # 2. Personen-Karten
     for n in layout.nodes:
@@ -415,51 +631,55 @@ def _draw_layout(pdf: PDF, tree: FamilyTree, layout: Layout, theme: dict, scale:
         left = x - w / 2
         bottom = y - h / 2
 
-        # Schatten
-        shadow = theme.get("box_shadow")
-        if shadow:
-            pdf.rect(left + 2.0 * scale, bottom - 2.0 * scale, w, h, fill=shadow)
-
-        # Kartenkörper
         fill = theme.get(p.gender, theme["diverse"]) if p.gender in ("m", "f") else theme["diverse"]
-        pdf.rect(left, bottom, w, h, fill=fill, stroke=theme["box_outline"], lw=max(0.6, 1.1 * scale))
-
-        # Farbstreifen links (Geschlecht)
         bar_key = {"m": "male_bar", "f": "female_bar"}.get(p.gender, "diverse_bar")
         bar_color = theme.get(bar_key, theme["accent"])
-        bar_w = max(2.0, 4.5 * scale)
-        pdf.rect(left, bottom, bar_w, h, fill=bar_color)
+
+        c_left, c_bottom, c_h = _draw_card_pdf(
+            pdf, left, bottom, w, h, fill, bar_color, theme, scale
+        )
+        c_cy = c_bottom + c_h / 2.0
 
         # Foto (falls vorhanden)
-        text_left = left + bar_w + 5 * scale
+        text_left = c_left + 5 * scale
         if p.photo:
             if p.photo not in photo_cache:
                 photo_cache[p.photo] = _load_photo_as_jpeg(p.photo)
             loaded = photo_cache[p.photo]
             if loaded is not None:
                 data, jw, jh = loaded
-                thumb = min(h - 10 * scale, 44 * scale)
+                thumb = min(c_h - 8 * scale, 42 * scale)
                 if thumb >= 8:
-                    px = left + bar_w + 5 * scale
-                    py = y - thumb / 2
+                    px = c_left + 5 * scale
+                    py = c_cy - thumb / 2
                     pdf.jpeg_bytes(data, jw, jh, px, py, thumb, thumb)
                     pdf.rect(px, py, thumb, thumb, stroke=theme["box_outline"], lw=max(0.4, 0.6 * scale))
                     text_left = px + thumb + 5 * scale
 
-        text_w = max((left + w - 5 * scale) - text_left, 20 * scale)
+        text_w = max((left + w - 6 * scale) - text_left, 20 * scale)
         text_cx = text_left + text_w / 2
 
-        name_fs = max(5.5, 9.8 * scale)
-        sub_fs = max(4.8, 7.8 * scale)
+        name_fs = max(5.5, 9.5 * scale)
+        sub_fs = max(4.8, 7.6 * scale)
         birth_sub = p.display_birth_name()
 
         if birth_sub:
-            pdf.text_centered(text_cx, y + h * 0.20, p.full_name(), name_fs, theme["text"], bold=True, max_width=text_w)
-            pdf.text_centered(text_cx, y - h * 0.04, birth_sub, sub_fs, theme["subtext"], max_width=text_w)
-            pdf.text_centered(text_cx, y - h * 0.30, p.life_span(), sub_fs, theme["subtext"], max_width=text_w)
+            pdf.text_centered(text_cx, c_cy + c_h * 0.20, p.full_name(), name_fs, theme["text"], bold=True, max_width=text_w)
+            pdf.text_centered(text_cx, c_cy - c_h * 0.05, birth_sub, sub_fs, theme["subtext"], max_width=text_w)
+            pdf.text_centered(text_cx, c_cy - c_h * 0.31, p.life_span(), sub_fs, theme["subtext"], max_width=text_w)
         else:
-            pdf.text_centered(text_cx, y + h * 0.14, p.full_name(), name_fs, theme["text"], bold=True, max_width=text_w)
-            pdf.text_centered(text_cx, y - h * 0.20, p.life_span(), sub_fs, theme["subtext"], max_width=text_w)
+            pdf.text_centered(text_cx, c_cy + c_h * 0.14, p.full_name(), name_fs, theme["text"], bold=True, max_width=text_w)
+            pdf.text_centered(text_cx, c_cy - c_h * 0.21, p.life_span(), sub_fs, theme["subtext"], max_width=text_w)
+
+
+def _resolve_view_and_tree(
+    tree: FamilyTree, view: str, focus_id: str | None
+) -> tuple[FamilyTree, Layout]:
+    if view == "hourglass" and focus_id and focus_id in tree.persons:
+        return tree, layout_for_view(tree, tree.root_ids, "hourglass", focus_id)
+    sub = tree.subtree(focus_id, view)
+    layout_mode = "ancestors" if view == "ancestors" else "descendants"
+    return sub, layout_for_view(sub, sub.root_ids, layout_mode, focus_id)
 
 
 def export_view(
@@ -474,14 +694,8 @@ def export_view(
     bg_color: str | None = None,
     landscape: bool = False,
 ) -> int:
-    """Exportiert eine Ansicht (gesamter Baum oder Teilbaum) als PDF."""
-    sub = tree.subtree(focus_id, view)
-    layout = layout_for_view(
-        sub,
-        sub.root_ids,
-        "ancestors" if view == "ancestors" else "descendants",
-        focus_id,
-    )
+    """Exportiert eine Ansicht (gesamter Baum, Teilbaum oder Sanduhr) als PDF."""
+    sub, layout = _resolve_view_and_tree(tree, view, focus_id)
     size = custom_size if custom_size else PAGE_SIZES.get(page_label, (595.0, 842.0))
     title = "Gideon's Stammbaum"
     if focus_id and view != "all":
@@ -501,6 +715,71 @@ def export_view(
     )
 
 
+def _svg_line_elements(
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    color: str,
+    sw: float,
+    style: str = "solid",
+    indent: str = "    ",
+) -> list[str]:
+    if style == "double":
+        dx = x2 - x1
+        dy = y2 - y1
+        length = math.hypot(dx, dy)
+        if length > 0.01:
+            off = max(1.5, sw * 0.75)
+            nx = -dy / length * off
+            ny = dx / length * off
+            sub_sw = max(0.8, sw * 0.65)
+            return [
+                f'{indent}<line x1="{x1 + nx:.1f}" y1="{y1 + ny:.1f}" x2="{x2 + nx:.1f}" y2="{y2 + ny:.1f}" '
+                f'stroke="{color}" stroke-width="{sub_sw:.1f}" />',
+                f'{indent}<line x1="{x1 - nx:.1f}" y1="{y1 - ny:.1f}" x2="{x2 - nx:.1f}" y2="{y2 - ny:.1f}" '
+                f'stroke="{color}" stroke-width="{sub_sw:.1f}" />',
+            ]
+    dash = ""
+    if style == "dashed":
+        dash = ' stroke-dasharray="6,4"'
+    elif style == "dotted":
+        dash = ' stroke-dasharray="2,3"'
+    return [
+        f'{indent}<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
+        f'stroke="{color}" stroke-width="{sw:.1f}"{dash} />'
+    ]
+
+
+def _svg_legend(y_top: float, width: float, theme: dict) -> list[str]:
+    items = [
+        ("Verheiratet", "solid", theme.get("couple_married", theme["accent"])),
+        ("Unverheiratet/Eltern", "dashed", theme.get("couple_unmarried", theme["accent"])),
+        ("Geschieden", "dotted", theme.get("couple_divorced", theme["line"])),
+        ("Adoptiert", "dashed", theme.get("line", "#666666")),
+    ]
+    box_w = min(width - 48.0, 440.0)
+    box_h = 24.0
+    legend_bg = theme.get("header_bg", theme["box_fill"])
+    out = [
+        f'  <rect x="24" y="{y_top:.1f}" width="{box_w:.1f}" height="{box_h:.1f}" rx="4" '
+        f'fill="{legend_bg}" stroke="{theme["line"]}" stroke-width="0.9" />'
+    ]
+    cur_x = 34.0
+    mid_y = y_top + box_h / 2.0
+    for label, style, col in items:
+        item_w = 22.0 + len(label) * 5.6 + 14.0
+        if cur_x + item_w > 24.0 + box_w - 4.0:
+            break
+        out.extend(_svg_line_elements(cur_x, mid_y, cur_x + 18.0, mid_y, col, 1.8, style=style, indent="  "))
+        out.append(
+            f'  <text x="{cur_x + 23.0:.1f}" y="{mid_y + 3.5:.1f}" '
+            f'font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="{theme["text"]}">{html_escape(label)}</text>'
+        )
+        cur_x += item_w
+    return out
+
+
 def export_svg(
     tree: FamilyTree,
     path: str | Path,
@@ -509,45 +788,68 @@ def export_svg(
     theme_name: str = "Klassisch",
     bg_color: str | None = None,
 ) -> Path:
-    """Exportiert den Stammbaum (oder Teilbaum) als verlustfreie SVG-Vektorgrafik."""
+    """Exportiert den Stammbaum (oder Teilbaum / Sanduhr) als verlustfreie SVG-Vektorgrafik."""
     theme = get_theme(theme_name)
     fill_bg = bg_color or theme["bg"]
-    sub = tree.subtree(focus_id, view)
-    layout = layout_for_view(
-        sub,
-        sub.root_ids,
-        "ancestors" if view == "ancestors" else "descendants",
-        focus_id,
-    )
-    header_h = 46.0
-    w = max(layout.width, 400.0)
-    h = max(layout.height + header_h, 240.0)
+    card_style = theme.get("card_style", "classic")
+    sub, layout = _resolve_view_and_tree(tree, view, focus_id)
+
+    header_h = 48.0
+    legend_h = 36.0
+    w = max(layout.width, 480.0)
+    h = max(layout.height + header_h + legend_h, 280.0)
     title = "Gideon's Stammbaum"
     if focus_id and view != "all":
         p = tree.get_person(focus_id)
         if p:
             title += f" – {p.full_name()}"
 
+    header_bg = theme.get("header_bg")
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{w:.0f}" height="{h:.0f}" viewBox="0 0 {w:.0f} {h:.0f}">',
         f'  <rect width="100%" height="100%" fill="{fill_bg}" />',
-        f'  <text x="24" y="30" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="18" font-weight="bold" fill="{theme["text"]}">{html_escape(title)}</text>',
-        f'  <line x1="24" y1="40" x2="{w - 24:.0f}" y2="40" stroke="{theme["line"]}" stroke-width="1.2" />',
-        f'  <g transform="translate(0, {header_h:.0f})">',
     ]
+    if header_bg:
+        lines.append(
+            f'  <rect x="24" y="8" width="{w - 48:.0f}" height="32" rx="4" fill="{header_bg}" />'
+        )
+    lines.extend([
+        f'  <text x="34" y="30" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="18" font-weight="bold" fill="{theme["text"]}">{html_escape(title)}</text>',
+        f'  <line x1="24" y1="42" x2="{w - 24:.0f}" y2="42" stroke="{theme["line"]}" stroke-width="1.2" />',
+        f'  <g transform="translate(0, {header_h:.0f})">',
+    ])
+
     for e in layout.edges:
         sw = 2.2 if e.kind == "couple" else 1.5
-        lines.append(
-            f'    <line x1="{e.x1:.1f}" y1="{e.y1:.1f}" x2="{e.x2:.1f}" y2="{e.y2:.1f}" '
-            f'stroke="{theme["line"]}" stroke-width="{sw}" />'
-        )
+        edge_col = _edge_color(e, theme)
+        edge_style = getattr(e, "style", "solid") or "solid"
+        lines.extend(_svg_line_elements(e.x1, e.y1, e.x2, e.y2, edge_col, sw, style=edge_style))
         if e.label:
-            mx, my = (e.x1 + e.x2) / 2, (e.y1 + e.y2) / 2 - 5
-            lines.append(
-                f'    <text x="{mx:.1f}" y="{my:.1f}" text-anchor="middle" '
-                f'font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="{theme["subtext"]}">{html_escape(e.label)}</text>'
-            )
+            mx = (e.x1 + e.x2) / 2.0
+            pill_w = max(26.0, len(e.label) * 6.2 + 12.0)
+            pill_h = 16.0
+            if e.kind == "couple":
+                my = (e.y1 + e.y2) / 2.0 - 12.0
+                lines.append(
+                    f'    <rect x="{mx - pill_w / 2:.1f}" y="{my - pill_h / 2:.1f}" width="{pill_w:.1f}" height="{pill_h:.1f}" rx="7" '
+                    f'fill="{theme["box_fill"]}" stroke="{edge_col}" stroke-width="1.0" />'
+                )
+                lines.append(
+                    f'    <text x="{mx:.1f}" y="{my + 3.5:.1f}" text-anchor="middle" '
+                    f'font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" font-weight="bold" fill="{edge_col}">{html_escape(e.label)}</text>'
+                )
+            else:
+                my = (e.y1 + e.y2) / 2.0
+                lines.append(
+                    f'    <rect x="{mx - pill_w / 2:.1f}" y="{my - pill_h / 2:.1f}" width="{pill_w:.1f}" height="{pill_h:.1f}" rx="4" '
+                    f'fill="{theme["box_fill"]}" stroke="{edge_col}" stroke-width="0.9" />'
+                )
+                lines.append(
+                    f'    <text x="{mx:.1f}" y="{my + 3.5:.1f}" text-anchor="middle" '
+                    f'font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="9" fill="{edge_col}">{html_escape(e.label)}</text>'
+                )
+
     for n in layout.nodes:
         p = sub.get_person(n.person_id)
         if not p:
@@ -558,41 +860,97 @@ def export_svg(
         bar_key = {"m": "male_bar", "f": "female_bar"}.get(p.gender, "diverse_bar")
         bar_color = theme.get(bar_key, theme["accent"])
         shadow = theme.get("box_shadow")
-        if shadow:
+        accent = theme["accent"]
+
+        text_y_offset = 0.0
+        text_x = n.x + 3.0
+
+        if card_style == "modern":
             lines.append(
-                f'    <rect x="{left + 3:.1f}" y="{top + 3:.1f}" width="{BOX_W:.1f}" height="{BOX_H:.1f}" rx="6" fill="{shadow}" />'
+                f'    <rect x="{left:.1f}" y="{top:.1f}" width="{BOX_W:.1f}" height="{BOX_H:.1f}" rx="3" '
+                f'fill="{card_fill}" stroke="{theme["box_outline"]}" stroke-width="1.2" />'
             )
-        lines.append(
-            f'    <rect x="{left:.1f}" y="{top:.1f}" width="{BOX_W:.1f}" height="{BOX_H:.1f}" rx="6" '
-            f'fill="{card_fill}" stroke="{theme["box_outline"]}" stroke-width="1.4" />'
-        )
-        lines.append(
-            f'    <rect x="{left:.1f}" y="{top:.1f}" width="6" height="{BOX_H:.1f}" rx="2" fill="{bar_color}" />'
-        )
+            lines.append(
+                f'    <rect x="{left:.1f}" y="{top:.1f}" width="8" height="{BOX_H:.1f}" rx="2" fill="{bar_color}" />'
+            )
+            text_x = n.x + 4.0
+        elif card_style == "banner":
+            if shadow:
+                lines.append(
+                    f'    <rect x="{left + 3:.1f}" y="{top + 3:.1f}" width="{BOX_W:.1f}" height="{BOX_H:.1f}" rx="6" fill="{shadow}" />'
+                )
+            lines.append(
+                f'    <rect x="{left:.1f}" y="{top:.1f}" width="{BOX_W:.1f}" height="{BOX_H:.1f}" rx="6" '
+                f'fill="{card_fill}" stroke="{theme["box_outline"]}" stroke-width="1.4" />'
+            )
+            lines.append(
+                f'    <rect x="{left:.1f}" y="{top:.1f}" width="{BOX_W:.1f}" height="10" rx="3" fill="{bar_color}" />'
+            )
+            text_x = n.x
+            text_y_offset = 5.0
+        elif card_style in ("double_border", "ornate"):
+            if shadow:
+                lines.append(
+                    f'    <rect x="{left + 3:.1f}" y="{top + 3:.1f}" width="{BOX_W:.1f}" height="{BOX_H:.1f}" rx="4" fill="{shadow}" />'
+                )
+            lines.append(
+                f'    <rect x="{left:.1f}" y="{top:.1f}" width="{BOX_W:.1f}" height="{BOX_H:.1f}" rx="4" '
+                f'fill="{card_fill}" stroke="{theme["box_outline"]}" stroke-width="1.5" />'
+            )
+            lines.append(
+                f'    <rect x="{left + 4:.1f}" y="{top + 4:.1f}" width="{BOX_W - 8:.1f}" height="{BOX_H - 8:.1f}" rx="2" '
+                f'fill="none" stroke="{accent}" stroke-width="0.9" />'
+            )
+            cs = 5.0 if card_style == "ornate" else 3.5
+            lines.append(f'    <rect x="{left:.1f}" y="{top:.1f}" width="{cs:.1f}" height="{cs:.1f}" fill="{accent}" />')
+            lines.append(f'    <rect x="{left + BOX_W - cs:.1f}" y="{top:.1f}" width="{cs:.1f}" height="{cs:.1f}" fill="{accent}" />')
+            lines.append(f'    <rect x="{left:.1f}" y="{top + BOX_H - cs:.1f}" width="{cs:.1f}" height="{cs:.1f}" fill="{accent}" />')
+            lines.append(f'    <rect x="{left + BOX_W - cs:.1f}" y="{top + BOX_H - cs:.1f}" width="{cs:.1f}" height="{cs:.1f}" fill="{accent}" />')
+            lines.append(
+                f'    <rect x="{left + 4:.1f}" y="{top + 4:.1f}" width="4" height="{BOX_H - 8:.1f}" fill="{bar_color}" />'
+            )
+            text_x = n.x + 3.0
+        else:
+            # classic
+            if shadow:
+                lines.append(
+                    f'    <rect x="{left + 3:.1f}" y="{top + 3:.1f}" width="{BOX_W:.1f}" height="{BOX_H:.1f}" rx="6" fill="{shadow}" />'
+                )
+            lines.append(
+                f'    <rect x="{left:.1f}" y="{top:.1f}" width="{BOX_W:.1f}" height="{BOX_H:.1f}" rx="6" '
+                f'fill="{card_fill}" stroke="{theme["box_outline"]}" stroke-width="1.4" />'
+            )
+            lines.append(
+                f'    <rect x="{left:.1f}" y="{top:.1f}" width="6" height="{BOX_H:.1f}" rx="2" fill="{bar_color}" />'
+            )
+
         birth_sub = p.display_birth_name()
+        ny = n.y + text_y_offset
         if birth_sub:
             lines.append(
-                f'    <text x="{n.x + 3:.1f}" y="{n.y - 12:.1f}" text-anchor="middle" '
+                f'    <text x="{text_x:.1f}" y="{ny - 12:.1f}" text-anchor="middle" '
                 f'font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" fill="{theme["text"]}">{html_escape(p.full_name())}</text>'
             )
             lines.append(
-                f'    <text x="{n.x + 3:.1f}" y="{n.y + 4:.1f}" text-anchor="middle" '
+                f'    <text x="{text_x:.1f}" y="{ny + 4:.1f}" text-anchor="middle" '
                 f'font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="{theme["subtext"]}">{html_escape(birth_sub)}</text>'
             )
             lines.append(
-                f'    <text x="{n.x + 3:.1f}" y="{n.y + 20:.1f}" text-anchor="middle" '
+                f'    <text x="{text_x:.1f}" y="{ny + 20:.1f}" text-anchor="middle" '
                 f'font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="{theme["subtext"]}">{html_escape(p.life_span())}</text>'
             )
         else:
             lines.append(
-                f'    <text x="{n.x + 3:.1f}" y="{n.y - 5:.1f}" text-anchor="middle" '
+                f'    <text x="{text_x:.1f}" y="{ny - 5:.1f}" text-anchor="middle" '
                 f'font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" fill="{theme["text"]}">{html_escape(p.full_name())}</text>'
             )
             lines.append(
-                f'    <text x="{n.x + 3:.1f}" y="{n.y + 15:.1f}" text-anchor="middle" '
+                f'    <text x="{text_x:.1f}" y="{ny + 15:.1f}" text-anchor="middle" '
                 f'font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="10" fill="{theme["subtext"]}">{html_escape(p.life_span())}</text>'
             )
+
     lines.append("  </g>")
+    lines.extend(_svg_legend(h - legend_h + 4.0, w, theme))
     lines.append("</svg>")
     out = Path(path)
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")

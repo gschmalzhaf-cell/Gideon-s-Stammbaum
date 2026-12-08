@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from .model import EVENT_KINDS, Family, FamilyTree, Person, Event
+from .model import EVENT_KINDS, RELATION_TYPES, Family, FamilyTree, Person, Event
 
 MONTHS_DE = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN",
              "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
@@ -60,6 +60,9 @@ def export_gedcom(tree: FamilyTree) -> str:
         "1 CHAR UTF-8",
     ]
     indi_ids: dict[str, str] = {}
+    fam_ids: dict[str, str] = {
+        f.id: f"@F{i}@" for i, f in enumerate(tree.families.values(), start=1)
+    }
     for i, p in enumerate(tree.persons.values(), start=1):
         xref = f"@I{i}@"
         indi_ids[p.id] = xref
@@ -115,9 +118,15 @@ def export_gedcom(tree: FamilyTree) -> str:
                     lines.append(f"2 PLAC {ev.place}")
                 if ev.note:
                     lines.append(f"2 NOTE {ev.note}")
+        for fam in tree.parent_families(p.id):
+            if fam.id in fam_ids:
+                lines.append(f"1 FAMC {fam_ids[fam.id]}")
+                crel = fam.child_relation(p.id)
+                if crel in ("adopted", "foster", "step"):
+                    lines.append(f"2 PEDI {crel}")
 
-    for i, f in enumerate(tree.families.values(), start=1):
-        xref = f"@F{i}@"
+    for f in tree.families.values():
+        xref = fam_ids[f.id]
         lines.append(f"0 {xref} FAM")
         for pid in f.partner_ids:
             role = "HUSB" if tree.persons.get(pid, Person()).gender == "m" else "WIFE"
@@ -126,6 +135,8 @@ def export_gedcom(tree: FamilyTree) -> str:
         for cid in f.child_ids:
             if cid in indi_ids:
                 lines.append(f"1 CHIL {indi_ids[cid]}")
+        if f.relation_type:
+            lines.append(f"1 _RELTYPE {f.relation_type}")
         if f.marriage_date or f.marriage_place:
             lines.append("1 MARR")
             if f.marriage_date:
@@ -144,14 +155,27 @@ def export_gedcom(tree: FamilyTree) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _map_pedi(value: str) -> str | None:
+    v = value.strip().lower()
+    if v in ("adopted", "foster", "step"):
+        return v
+    if v in ("birth", "biological"):
+        return "biological"
+    return None
+
+
 def import_gedcom(text: str) -> FamilyTree:
     tree = FamilyTree()
     indi: dict[str, Person] = {}
     fam_records: dict[str, Family] = {}
     fam_links: dict[str, dict] = {}
+    fam_meta: dict[str, dict] = {}
+    famc_pedi: dict[tuple[str, str], str] = {}
     current = None
     current_tag = None
     sub_tag = None
+    current_famc: str | None = None
+    current_chil: str | None = None
 
     def new_indi(xref: str) -> Person:
         p = Person()
@@ -168,12 +192,15 @@ def import_gedcom(text: str) -> FamilyTree:
             current_tag = m.group(3)
             current = m.group(2)
             sub_tag = None
+            current_famc = None
+            current_chil = None
             if current_tag == "INDI":
                 new_indi(current)
             elif current_tag == "FAM":
                 f = Family()
                 fam_records[current] = f
                 fam_links[current] = {"husb": [], "wife": [], "chil": []}
+                fam_meta[current] = {"explicit_reltype": False, "has_marr": False, "has_div": False}
                 tree.families[f.id] = f
             continue
         m = re.match(r"^(\d+)\s+(\w+)(?:\s+(.*))?$", line)
@@ -182,6 +209,8 @@ def import_gedcom(text: str) -> FamilyTree:
         level, tag, value = int(m.group(1)), m.group(2), (m.group(3) or "").strip()
         if level == 1:
             sub_tag = None
+            current_famc = None
+            current_chil = None
             if current_tag == "INDI" and current in indi:
                 p = indi[current]
                 if tag == "NAME":
@@ -205,6 +234,9 @@ def import_gedcom(text: str) -> FamilyTree:
                     p.notes = value
                 elif tag == "OBJE":
                     sub_tag = "OBJE"
+                elif tag == "FAMC":
+                    sub_tag = "FAMC"
+                    current_famc = value
                 elif tag in ("ADOP", "ENGA", "RESI", "CHR", "OCCU"):
                     sub_tag = (
                         "Adoption" if tag == "ADOP"
@@ -220,16 +252,26 @@ def import_gedcom(text: str) -> FamilyTree:
             elif current_tag == "FAM" and current in fam_records:
                 f = fam_records[current]
                 links = fam_links[current]
+                meta = fam_meta[current]
                 if tag == "HUSB":
                     links["husb"].append(value)
                 elif tag == "WIFE":
                     links["wife"].append(value)
                 elif tag == "CHIL":
                     links["chil"].append(value)
+                    sub_tag = "CHIL"
+                    current_chil = value
                 elif tag == "MARR":
                     sub_tag = "MARR"
+                    meta["has_marr"] = True
                 elif tag == "DIV":
                     sub_tag = "DIV"
+                    meta["has_div"] = True
+                elif tag == "_RELTYPE":
+                    rel = value.lower()
+                    if rel in RELATION_TYPES:
+                        f.relation_type = rel
+                        meta["explicit_reltype"] = True
                 elif tag == "NOTE":
                     f.note = value
         elif level == 2 and sub_tag:
@@ -261,6 +303,11 @@ def import_gedcom(text: str) -> FamilyTree:
                             p.photo = value
                         else:
                             p.documents.append(value)
+                elif sub_tag == "FAMC":
+                    if tag == "PEDI" and current_famc and current:
+                        crel = _map_pedi(value)
+                        if crel:
+                            famc_pedi[(current_famc, current)] = crel
                 elif sub_tag == "EVEN" and p.events:
                     ev = p.events[-1]
                     if tag == "TYPE":
@@ -291,11 +338,29 @@ def import_gedcom(text: str) -> FamilyTree:
                         f.divorce_date = from_gedcom_date(value)
                     elif tag == "PLAC":
                         f.divorce_place = value
+                elif sub_tag == "CHIL":
+                    if tag == "PEDI" and current_chil and current:
+                        crel = _map_pedi(value)
+                        if crel:
+                            famc_pedi[(current, current_chil)] = crel
 
     xref_to_id = {xref: p.id for xref, p in indi.items()}
     for xref, links in fam_links.items():
         f = fam_records[xref]
+        meta = fam_meta[xref]
         f.partner_ids = [xref_to_id[x] for x in links["husb"] + links["wife"] if x in xref_to_id]
         f.child_ids = [xref_to_id[x] for x in links["chil"] if x in xref_to_id]
+        if not meta["explicit_reltype"]:
+            if meta["has_div"] or f.divorce_date or f.divorce_place:
+                f.relation_type = "divorced"
+            elif meta["has_marr"] or f.marriage_date or f.marriage_place:
+                f.relation_type = "married"
+    for (fam_xref, indi_xref), crel in famc_pedi.items():
+        if fam_xref in fam_records and indi_xref in xref_to_id:
+            f = fam_records[fam_xref]
+            cid = xref_to_id[indi_xref]
+            if cid not in f.child_ids:
+                f.child_ids.append(cid)
+            f.child_relations[cid] = crel
     tree.root_ids = tree.top_roots()
     return tree

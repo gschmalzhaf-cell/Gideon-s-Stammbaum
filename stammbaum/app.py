@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
@@ -14,13 +16,40 @@ from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 
 from . import __app_name__, __version__
 from . import i18n
+from .ai_assistant import (
+    AIConfig,
+    PROVIDERS,
+    extract_tree_from_text,
+    generate_chronicle_html,
+    load_ai_config,
+    merge_extracted_into_tree,
+    save_ai_config,
+    suggest_person_bio,
+    test_connection,
+)
+from .analysis import check_plausibility, find_relationship, upcoming_calendar
+from .bundle import export_bundle, import_bundle
 from .crypto import decrypt_bytes, encrypt_bytes, is_encrypted_file
 from .gedcom import export_gedcom, import_gedcom
 from .layout import BOX_W, BOX_H, Layout, layout_for_view
-from .model import EVENT_KINDS, FamilyTree, Event, Person
+from .model import (
+    CHILD_RELATION_TYPES,
+    EVENT_KINDS,
+    RELATION_TYPES,
+    Event,
+    FamilyTree,
+    Person,
+)
 from .pdfexport import export_svg, export_view
 from .stats import compute_statistics, timeline
-from .themes import DEFAULT_THEME, MM_TO_PT, PAGE_SIZES, THEMES, get_theme
+from .themes import (
+    DEFAULT_THEME,
+    MM_TO_PT,
+    PAGE_SIZES,
+    RELATION_VISUALS,
+    THEMES,
+    get_theme,
+)
 
 try:
     from PIL import Image as _PILImage, ImageTk as _PILImageTk
@@ -33,7 +62,7 @@ except ImportError:  # pragma: no cover
 PHOTO_EXTS_TK = (".png", ".gif", ".ppm", ".pgm")
 PHOTO_EXTS_ALL = (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".ppm", ".pgm")
 
-VIEW_KEYS = ("all", "descendants", "ancestors", "branch")
+VIEW_KEYS = ("all", "descendants", "ancestors", "hourglass", "branch")
 GENDER_KEYS = ("m", "f", "d")
 
 
@@ -224,6 +253,9 @@ class StammbaumApp(tk.Tk):
         m_file.add_command(label=i18n.tr("save_as"), accelerator="Ctrl+Shift+S", command=self.save_file_as)
         m_file.add_command(label=i18n.tr("save_encrypted"), command=self.save_encrypted)
         m_file.add_separator()
+        m_file.add_command(label=i18n.tr("export_bundle"), command=self.export_bundle_file)
+        m_file.add_command(label=i18n.tr("import_bundle"), command=self.import_bundle_file)
+        m_file.add_separator()
         m_file.add_command(label=i18n.tr("print_export"), accelerator="Ctrl+P", command=self.export_dialog)
         m_file.add_command(label=i18n.tr("export_svg"), command=self.quick_export_svg)
         m_file.add_separator()
@@ -241,6 +273,7 @@ class StammbaumApp(tk.Tk):
         m_edit.add_command(label=i18n.tr("add_partner"), command=self.add_partner)
         m_edit.add_command(label=i18n.tr("add_child"), command=self.add_child)
         m_edit.add_command(label=i18n.tr("add_parent"), command=self.add_parent)
+        m_edit.add_command(label=i18n.tr("set_parents"), command=self.open_set_parents_dialog)
         m_edit.add_separator()
         m_edit.add_command(label=i18n.tr("delete"), accelerator="Entf", command=self.delete_selected)
         menubar.add_cascade(label=i18n.tr("edit"), menu=m_edit)
@@ -255,6 +288,20 @@ class StammbaumApp(tk.Tk):
         m_view.add_command(label=i18n.tr("zoom_reset"), accelerator="Ctrl+0", command=self.zoom_reset)
         m_view.add_command(label=i18n.tr("zoom_fit"), command=self.zoom_fit)
         menubar.add_cascade(label=i18n.tr("view"), menu=m_view)
+
+        m_tools = tk.Menu(menubar, tearoff=0)
+        m_tools.add_command(label=i18n.tr("relationship_calc"), command=self.open_relationship_calculator)
+        m_tools.add_command(label=i18n.tr("plausibility_check"), command=self.open_plausibility_check)
+        m_tools.add_command(label=i18n.tr("calendar"), command=self.open_calendar)
+        menubar.add_cascade(label=i18n.tr("tools"), menu=m_tools)
+
+        m_ai = tk.Menu(menubar, tearoff=0)
+        m_ai.add_command(label=i18n.tr("ai_quick_entry"), command=self.open_ai_quick_entry)
+        m_ai.add_command(label=i18n.tr("ai_bio"), command=self.generate_ai_bio_for_selected)
+        m_ai.add_command(label=i18n.tr("ai_chronicle"), command=self.open_chronicle_export_dialog)
+        m_ai.add_separator()
+        m_ai.add_command(label=i18n.tr("ai_settings"), command=self.open_ai_settings)
+        menubar.add_cascade(label=i18n.tr("ai_menu"), menu=m_ai)
 
         m_lang = tk.Menu(menubar, tearoff=0)
         m_lang.add_command(label="Deutsch", command=lambda: self.set_language("de"))
@@ -292,6 +339,50 @@ class StammbaumApp(tk.Tk):
                 return k
         return "d"
 
+    def _relation_label(self, key: str) -> str:
+        vis = RELATION_VISUALS.get(key) or RELATION_VISUALS["married"]
+        return vis["label_en"] if i18n.get_language() == "en" else vis["label_de"]
+
+    def _relation_key_from_label(self, label: str) -> str:
+        for k in RELATION_TYPES:
+            vis = RELATION_VISUALS.get(k, {})
+            if label in (k, vis.get("label_de"), vis.get("label_en")):
+                return k
+        return "married"
+
+    def _child_rel_label(self, key: str) -> str:
+        return i18n.tr(f"child_rel_{key}")
+
+    def _child_rel_key_from_label(self, label: str) -> str:
+        for k in CHILD_RELATION_TYPES:
+            if self._child_rel_label(k) == label or k == label:
+                return k
+        return "biological"
+
+    def _person_picker_options(
+        self, exclude_ids: set[str] | None = None, include_none: bool = False
+    ) -> tuple[list[str], dict[str, str | None]]:
+        excl = exclude_ids or set()
+        labels: list[str] = []
+        mapping: dict[str, str | None] = {}
+        if include_none:
+            none_lbl = i18n.tr("no_person_opt")
+            labels.append(none_lbl)
+            mapping[none_lbl] = None
+        persons = sorted(self.tree.persons.values(), key=lambda x: x.full_name().lower())
+        used: dict[str, int] = {}
+        for person in persons:
+            if person.id in excl:
+                continue
+            span = f" ({person.life_span()})" if person.life_span() else ""
+            base = f"{person.full_name()}{span}"
+            cnt = used.get(base, 0) + 1
+            used[base] = cnt
+            lbl = base if cnt == 1 else f"{base} [{person.id[:4]}]"
+            labels.append(lbl)
+            mapping[lbl] = person.id
+        return labels, mapping
+
     def _build_ui(self) -> None:
         for w in self.winfo_children():
             if not isinstance(w, tk.Menu):
@@ -311,7 +402,7 @@ class StammbaumApp(tk.Tk):
             b.pack(side=tk.LEFT, padx=2)
             return b
 
-        # Zeile 1: Datei + Personen + Drucken
+        # Zeile 1: Datei + Personen + Drucken + KI
         btn(tb1, "new", self.new_tree)
         btn(tb1, "open", self.open_file)
         btn(tb1, "save", self.save_file)
@@ -325,10 +416,20 @@ class StammbaumApp(tk.Tk):
         btn(tb1, "search", self.open_search)
         btn(tb1, "print_export", self.export_dialog, style="Accent.TButton")
 
+        ai_mb = ttk.Menubutton(tb1, text=i18n.tr("ai_btn"))
+        ai_tb_menu = tk.Menu(ai_mb, tearoff=0)
+        ai_tb_menu.add_command(label=i18n.tr("ai_quick_entry"), command=self.open_ai_quick_entry)
+        ai_tb_menu.add_command(label=i18n.tr("ai_bio"), command=self.generate_ai_bio_for_selected)
+        ai_tb_menu.add_command(label=i18n.tr("ai_chronicle"), command=self.open_chronicle_export_dialog)
+        ai_tb_menu.add_separator()
+        ai_tb_menu.add_command(label=i18n.tr("ai_settings"), command=self.open_ai_settings)
+        ai_mb.configure(menu=ai_tb_menu)
+        ai_mb.pack(side=tk.LEFT, padx=2)
+
         # Zeile 2: Design + Hintergrund + Ansicht + Zoom
         ttk.Label(tb2, text=i18n.tr("design")).pack(side=tk.LEFT, padx=(2, 2))
         theme_box = ttk.Combobox(
-            tb2, textvariable=self.theme_name, values=list(THEMES), state="readonly", width=11
+            tb2, textvariable=self.theme_name, values=list(THEMES), state="readonly", width=14
         )
         theme_box.pack(side=tk.LEFT, padx=2)
         theme_box.bind("<<ComboboxSelected>>", lambda _e: self.apply_design())
@@ -354,7 +455,7 @@ class StammbaumApp(tk.Tk):
 
         ttk.Separator(self, orient=tk.HORIZONTAL).pack(side=tk.TOP, fill=tk.X)
 
-        # Hauptbereich: Canvas + Scrollbars links, Editor rechts
+        # Hauptbereich: Canvas + Scrollbars + Legende links, Editor rechts
         main = ttk.Frame(self)
         main.pack(fill=tk.BOTH, expand=True)
 
@@ -370,6 +471,9 @@ class StammbaumApp(tk.Tk):
         self.canvas.grid(row=0, column=0, sticky="nsew")
         ybar.grid(row=0, column=1, sticky="ns")
         xbar.grid(row=1, column=0, sticky="ew")
+
+        self.legend_canvas = tk.Canvas(canvas_wrap, height=28, highlightthickness=0)
+        self.legend_canvas.grid(row=2, column=0, columnspan=2, sticky="ew")
 
         ttk.Separator(main, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y)
 
@@ -513,11 +617,50 @@ class StammbaumApp(tk.Tk):
 
         # --- Tab 2: Familie & Ereignisse ---
         tab_family.columnconfigure(0, weight=1)
-        ttk.Label(tab_family, text=i18n.tr("families"), style="Section.TLabel").pack(anchor=tk.W, padx=6, pady=(6, 4))
+
+        # Eltern-Bereich
+        ttk.Label(tab_family, text=i18n.tr("parents"), style="Section.TLabel").pack(anchor=tk.W, padx=6, pady=(6, 2))
+        parent_fams = self.tree.parent_families(p.id)
+        if not parent_fams:
+            ttk.Label(tab_family, text=i18n.tr("no_parents"), foreground="#666666").pack(anchor=tk.W, padx=10, pady=2)
+        else:
+            for pfam in parent_fams:
+                pnames = [
+                    self.tree.persons[ppid].full_name()
+                    for ppid in pfam.partner_ids
+                    if ppid in self.tree.persons
+                ]
+                crel = pfam.child_relation(p.id)
+                rel_lbl = self._relation_label(getattr(pfam, "relation_type", "married"))
+                crel_lbl = self._child_rel_label(crel)
+                summary = " & ".join(pnames) if pnames else "—"
+                ttk.Label(
+                    tab_family,
+                    text=f"{summary}\n({crel_lbl} · {rel_lbl})",
+                    wraplength=310,
+                ).pack(anchor=tk.W, padx=10, pady=(1, 3))
+        ttk.Button(
+            tab_family, text=i18n.tr("set_parents"), command=self.open_set_parents_dialog
+        ).pack(fill=tk.X, padx=6, pady=(2, 4))
+
+        ttk.Separator(tab_family, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=6, pady=6)
+
+        # Partnerschaften / Ehen
+        ttk.Label(tab_family, text=i18n.tr("families"), style="Section.TLabel").pack(anchor=tk.W, padx=6, pady=(2, 4))
+        rel_link_btns = ttk.Frame(tab_family)
+        rel_link_btns.pack(fill=tk.X, padx=6, pady=(0, 4))
+        ttk.Button(
+            rel_link_btns, text=i18n.tr("link_partner"), command=self.open_link_partner_dialog
+        ).pack(fill=tk.X, pady=(0, 3))
+        ttk.Button(
+            rel_link_btns, text=i18n.tr("link_existing_child"), command=self.open_link_existing_child_dialog
+        ).pack(fill=tk.X)
+
         fams = self.tree.partner_families(p.id)
         if not fams:
             ttk.Label(tab_family, text=i18n.tr("no_families"), foreground="#666666").pack(anchor=tk.W, padx=10, pady=4)
         else:
+            rel_values = [self._relation_label(k) for k in RELATION_TYPES]
             for fam in fams:
                 others = [
                     self.tree.persons[oid].full_name()
@@ -531,6 +674,9 @@ class StammbaumApp(tk.Tk):
                 box.columnconfigure(1, weight=1)
 
                 fvars = {
+                    "relation_type": tk.StringVar(
+                        value=self._relation_label(getattr(fam, "relation_type", "married"))
+                    ),
                     "marriage_date": tk.StringVar(value=fam.marriage_date),
                     "marriage_place": tk.StringVar(value=fam.marriage_place),
                     "divorce_date": tk.StringVar(value=fam.divorce_date),
@@ -538,15 +684,36 @@ class StammbaumApp(tk.Tk):
                 }
                 self._fam_vars.append((fam.id, fvars))
 
-                ttk.Label(box, text=i18n.tr("marriage_date")).grid(row=0, column=0, sticky="w")
-                ttk.Label(box, text=i18n.tr("marriage_place")).grid(row=0, column=1, sticky="w", padx=(6, 0))
-                ttk.Entry(box, textvariable=fvars["marriage_date"]).grid(row=1, column=0, sticky="ew")
-                ttk.Entry(box, textvariable=fvars["marriage_place"]).grid(row=1, column=1, sticky="ew", padx=(6, 0))
+                ttk.Label(box, text=i18n.tr("relation_type")).grid(row=0, column=0, columnspan=2, sticky="w")
+                ttk.Combobox(
+                    box, textvariable=fvars["relation_type"], values=rel_values, state="readonly"
+                ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(1, 4))
 
-                ttk.Label(box, text=i18n.tr("divorce_date")).grid(row=2, column=0, sticky="w", pady=(4, 0))
-                ttk.Label(box, text=i18n.tr("divorce_place")).grid(row=2, column=1, sticky="w", padx=(6, 0), pady=(4, 0))
-                ttk.Entry(box, textvariable=fvars["divorce_date"]).grid(row=3, column=0, sticky="ew")
-                ttk.Entry(box, textvariable=fvars["divorce_place"]).grid(row=3, column=1, sticky="ew", padx=(6, 0))
+                ttk.Label(box, text=i18n.tr("marriage_date")).grid(row=2, column=0, sticky="w")
+                ttk.Label(box, text=i18n.tr("marriage_place")).grid(row=2, column=1, sticky="w", padx=(6, 0))
+                ttk.Entry(box, textvariable=fvars["marriage_date"]).grid(row=3, column=0, sticky="ew")
+                ttk.Entry(box, textvariable=fvars["marriage_place"]).grid(row=3, column=1, sticky="ew", padx=(6, 0))
+
+                ttk.Label(box, text=i18n.tr("divorce_date")).grid(row=4, column=0, sticky="w", pady=(4, 0))
+                ttk.Label(box, text=i18n.tr("divorce_place")).grid(row=4, column=1, sticky="w", padx=(6, 0), pady=(4, 0))
+                ttk.Entry(box, textvariable=fvars["divorce_date"]).grid(row=5, column=0, sticky="ew")
+                ttk.Entry(box, textvariable=fvars["divorce_place"]).grid(row=5, column=1, sticky="ew", padx=(6, 0))
+
+                if fam.child_ids:
+                    c_labels = []
+                    for cid in fam.child_ids:
+                        cp = self.tree.persons.get(cid)
+                        if cp:
+                            crel = fam.child_relation(cid)
+                            suffix = f" ({self._child_rel_label(crel)})" if crel != "biological" else ""
+                            c_labels.append(cp.full_name() + suffix)
+                    if c_labels:
+                        ttk.Label(
+                            box,
+                            text="Kinder: " + ", ".join(c_labels),
+                            foreground="#555555",
+                            wraplength=290,
+                        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
         ttk.Separator(tab_family, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=6, pady=8)
         ttk.Label(tab_family, text=i18n.tr("events"), style="Section.TLabel").pack(anchor=tk.W, padx=6, pady=(0, 4))
@@ -688,9 +855,11 @@ class StammbaumApp(tk.Tk):
         menu.add_command(label=i18n.tr("add_partner"), command=self.add_partner)
         menu.add_command(label=i18n.tr("add_child"), command=self.add_child)
         menu.add_command(label=i18n.tr("add_parent"), command=self.add_parent)
+        menu.add_command(label=i18n.tr("set_parents"), command=self.open_set_parents_dialog)
         menu.add_separator()
         menu.add_command(label=i18n.tr("ctx_descendants"), command=lambda: self._set_view_mode("descendants"))
         menu.add_command(label=i18n.tr("ctx_ancestors"), command=lambda: self._set_view_mode("ancestors"))
+        menu.add_command(label=i18n.tr("ctx_hourglass"), command=lambda: self._set_view_mode("hourglass"))
         menu.add_command(label=i18n.tr("ctx_branch"), command=lambda: self._set_view_mode("branch"))
         menu.add_command(label=i18n.tr("ctx_all"), command=lambda: self._set_view_mode("all"))
         menu.add_separator()
@@ -785,16 +954,45 @@ class StammbaumApp(tk.Tk):
             return
         self._load_from_path(str(example))
 
+    def _bundle_extract_dir(self, zip_path: str) -> Path:
+        p = Path(zip_path)
+        stem = p.name
+        for suf in (".stammbaum.zip", ".zip"):
+            if stem.lower().endswith(suf):
+                stem = stem[: -len(suf)]
+                break
+        candidate = p.parent / f"{stem}_medien"
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            return candidate
+        except OSError:
+            return Path(tempfile.mkdtemp(prefix="stammbaum_bundle_"))
+
     def _load_from_path(self, path: str) -> None:
         try:
-            if is_encrypted_file(path):
+            lower = path.lower()
+            if lower.endswith((".stammbaum.zip", ".zip")):
+                extract_dir = self._bundle_extract_dir(path)
+                tree, meta = import_bundle(path, extract_dir)
+                self.tree = tree
+                theme_val = meta.get("theme")
+                if isinstance(theme_val, str) and theme_val in THEMES:
+                    self.theme_name.set(theme_val)
+                bg_col = meta.get("bg_color")
+                if isinstance(bg_col, str) and bg_col:
+                    self.bg_color.set(bg_col)
+                else:
+                    self.bg_color.set(get_theme(self.theme_name.get())["bg"])
+                bg_img = meta.get("bg_image")
+                self.bg_image = bg_img if (isinstance(bg_img, str) and bg_img and os.path.isfile(bg_img)) else None
+            elif is_encrypted_file(path):
                 pw = simpledialog.askstring("Kennwort", "Kennwort eingeben:", show="*")
                 if pw is None:
                     return
                 with open(path, "rb") as fh:
                     raw = decrypt_bytes(fh.read(), pw)
                 self.tree = FamilyTree.from_dict(json.loads(raw.decode("utf-8")))
-            elif path.lower().endswith((".ged", ".gedcom")):
+            elif lower.endswith((".ged", ".gedcom")):
                 with open(path, "r", encoding="utf-8-sig") as fh:
                     self.tree = import_gedcom(fh.read())
             else:
@@ -825,15 +1023,49 @@ class StammbaumApp(tk.Tk):
         path = filedialog.askopenfilename(
             title=i18n.tr("open"),
             filetypes=[
-                ("Stammbaum", "*.stammbaum.json *.stammbaum.enc *.enc *.ged *.gedcom *.json"),
+                ("Stammbaum", "*.stammbaum.json *.stammbaum.zip *.stammbaum.enc *.enc *.ged *.gedcom *.json *.zip"),
                 ("Alle Dateien", "*.*"),
             ],
         )
         if path:
             self._load_from_path(path)
 
+    def export_bundle_file(self) -> None:
+        self.apply_editor_safely()
+        path = filedialog.asksaveasfilename(
+            title=i18n.tr("export_bundle"),
+            defaultextension=".stammbaum.zip",
+            filetypes=[("Portables Medien-Paket", "*.stammbaum.zip"), ("ZIP-Archiv", "*.zip")],
+        )
+        if not path:
+            return
+        try:
+            meta = {
+                "theme": self.theme_name.get(),
+                "bg_color": self.bg_color.get(),
+                "app_version": __version__,
+            }
+            export_bundle(self.tree, path, bg_image=self.bg_image, metadata=meta)
+            self.set_status(f"Medien-Paket exportiert: {os.path.basename(path)}")
+            messagebox.showinfo(
+                i18n.tr("export_bundle"),
+                f"Portables Medien-Paket gespeichert:\n{path}",
+            )
+        except Exception as exc:
+            messagebox.showerror("Fehler", f"Bundle-Export fehlgeschlagen:\n{exc}")
+
+    def import_bundle_file(self) -> None:
+        if not self._confirm_discard():
+            return
+        path = filedialog.askopenfilename(
+            title=i18n.tr("import_bundle"),
+            filetypes=[("Portables Medien-Paket", "*.stammbaum.zip *.zip"), ("Alle Dateien", "*.*")],
+        )
+        if path:
+            self._load_from_path(path)
+
     def save_file(self) -> None:
-        if self.current_file and not self.current_file.lower().endswith(".enc"):
+        if self.current_file and not self.current_file.lower().endswith((".enc", ".zip")):
             self._write(self.current_file)
         else:
             self.save_file_as()
@@ -1116,6 +1348,9 @@ class StammbaumApp(tk.Tk):
         for fam_id, fvars in self._fam_vars:
             fam = self.tree.families.get(fam_id)
             if fam is not None:
+                if "relation_type" in fvars:
+                    rel_key = self._relation_key_from_label(fvars["relation_type"].get())
+                    self.tree.set_family_relation(fam.id, rel_key)
                 fam.marriage_date = fvars["marriage_date"].get().strip()
                 fam.marriage_place = fvars["marriage_place"].get().strip()
                 fam.divorce_date = fvars["divorce_date"].get().strip()
@@ -1128,6 +1363,194 @@ class StammbaumApp(tk.Tk):
             self.apply_editor()
         except Exception:
             pass
+
+    # ---------------------------------------------------------- Flexible Beziehungen
+    def open_set_parents_dialog(self) -> None:
+        p = self._selected_or_root()
+        if not p:
+            return
+        self.apply_editor_safely()
+
+        dlg = tk.Toplevel(self)
+        dlg.title(f"{i18n.tr('set_parents')} – {p.full_name()}")
+        dlg.geometry("430x320")
+        dlg.transient(self)
+        dlg.grab_set()
+
+        labels, mapping = self._person_picker_options(exclude_ids={p.id}, include_none=True)
+        rev_map = {pid: lbl for lbl, pid in mapping.items()}
+        none_lbl = i18n.tr("no_person_opt")
+
+        cur_pfams = self.tree.parent_families(p.id)
+        cur_p1: str | None = None
+        cur_p2: str | None = None
+        cur_rel = "unmarried"
+        cur_crel = "biological"
+        if cur_pfams:
+            pf = cur_pfams[0]
+            if len(pf.partner_ids) >= 1 and pf.partner_ids[0] in self.tree.persons:
+                cur_p1 = pf.partner_ids[0]
+            if len(pf.partner_ids) >= 2 and pf.partner_ids[1] in self.tree.persons:
+                cur_p2 = pf.partner_ids[1]
+            cur_rel = getattr(pf, "relation_type", "married") or "married"
+            cur_crel = pf.child_relation(p.id)
+
+        p1_var = tk.StringVar(value=rev_map.get(cur_p1, none_lbl))
+        p2_var = tk.StringVar(value=rev_map.get(cur_p2, none_lbl))
+        rel_values = [self._relation_label(k) for k in RELATION_TYPES]
+        rel_var = tk.StringVar(value=self._relation_label(cur_rel))
+        crel_values = [self._child_rel_label(k) for k in CHILD_RELATION_TYPES]
+        crel_var = tk.StringVar(value=self._child_rel_label(cur_crel))
+
+        pad = {"padx": 14, "pady": (8, 0)}
+        ttk.Label(dlg, text=i18n.tr("parent_1")).pack(anchor=tk.W, **pad)
+        ttk.Combobox(dlg, textvariable=p1_var, values=labels, state="readonly").pack(fill=tk.X, padx=14)
+
+        ttk.Label(dlg, text=i18n.tr("parent_2")).pack(anchor=tk.W, **pad)
+        ttk.Combobox(dlg, textvariable=p2_var, values=labels, state="readonly").pack(fill=tk.X, padx=14)
+
+        ttk.Label(dlg, text=i18n.tr("relation_type")).pack(anchor=tk.W, **pad)
+        ttk.Combobox(dlg, textvariable=rel_var, values=rel_values, state="readonly").pack(fill=tk.X, padx=14)
+
+        ttk.Label(dlg, text=i18n.tr("child_relation")).pack(anchor=tk.W, **pad)
+        ttk.Combobox(dlg, textvariable=crel_var, values=crel_values, state="readonly").pack(fill=tk.X, padx=14)
+
+        def save_parents() -> None:
+            pid1 = mapping.get(p1_var.get())
+            pid2 = mapping.get(p2_var.get())
+            if pid1 and pid2 and pid1 == pid2:
+                messagebox.showwarning("Hinweis", "Bitte zwei unterschiedliche Personen auswählen.", parent=dlg)
+                return
+            rel_key = self._relation_key_from_label(rel_var.get())
+            crel_key = self._child_rel_key_from_label(crel_var.get())
+            self._push_undo()
+            self.tree.set_parents_for_child(p.id, pid1, pid2, relation_type=rel_key, child_relation=crel_key)
+            dlg.destroy()
+            self._build_editor()
+            self.redraw(apply_first=False)
+
+        btns = ttk.Frame(dlg, padding=(14, 14))
+        btns.pack(fill=tk.X)
+        ttk.Button(btns, text=i18n.tr("apply"), command=save_parents, style="Accent.TButton").pack(
+            side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 6)
+        )
+        ttk.Button(btns, text="Abbrechen", command=dlg.destroy).pack(side=tk.LEFT, expand=True, fill=tk.X)
+
+    def open_link_partner_dialog(self) -> None:
+        p = self._selected_or_root()
+        if not p:
+            return
+        self.apply_editor_safely()
+        labels, mapping = self._person_picker_options(exclude_ids={p.id}, include_none=False)
+        if not labels:
+            messagebox.showinfo("Hinweis", "Keine weiteren Personen im Stammbaum vorhanden.")
+            return
+
+        dlg = tk.Toplevel(self)
+        dlg.title(f"{i18n.tr('link_partner')} – {p.full_name()}")
+        dlg.geometry("410x210")
+        dlg.transient(self)
+        dlg.grab_set()
+
+        partner_var = tk.StringVar(value=labels[0])
+        rel_values = [self._relation_label(k) for k in RELATION_TYPES]
+        rel_var = tk.StringVar(value=self._relation_label("married"))
+
+        pad = {"padx": 14, "pady": (10, 0)}
+        ttk.Label(dlg, text="Partner auswählen:").pack(anchor=tk.W, **pad)
+        ttk.Combobox(dlg, textvariable=partner_var, values=labels, state="readonly").pack(fill=tk.X, padx=14)
+
+        ttk.Label(dlg, text=i18n.tr("relation_type")).pack(anchor=tk.W, **pad)
+        ttk.Combobox(dlg, textvariable=rel_var, values=rel_values, state="readonly").pack(fill=tk.X, padx=14)
+
+        def do_link() -> None:
+            pid2 = mapping.get(partner_var.get())
+            if not pid2:
+                return
+            rel_key = self._relation_key_from_label(rel_var.get())
+            self._push_undo()
+            self.tree.link_partners(p.id, pid2, relation_type=rel_key)
+            dlg.destroy()
+            self._build_editor()
+            self.redraw(apply_first=False)
+
+        btns = ttk.Frame(dlg, padding=(14, 14))
+        btns.pack(fill=tk.X)
+        ttk.Button(btns, text=i18n.tr("apply"), command=do_link, style="Accent.TButton").pack(
+            side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 6)
+        )
+        ttk.Button(btns, text="Abbrechen", command=dlg.destroy).pack(side=tk.LEFT, expand=True, fill=tk.X)
+
+    def open_link_existing_child_dialog(self) -> None:
+        p = self._selected_or_root()
+        if not p:
+            return
+        self.apply_editor_safely()
+        labels, mapping = self._person_picker_options(exclude_ids={p.id}, include_none=False)
+        if not labels:
+            messagebox.showinfo("Hinweis", "Keine weiteren Personen im Stammbaum vorhanden.")
+            return
+
+        dlg = tk.Toplevel(self)
+        dlg.title(f"{i18n.tr('link_existing_child')} – {p.full_name()}")
+        dlg.geometry("430x260")
+        dlg.transient(self)
+        dlg.grab_set()
+
+        fams = self.tree.partner_families(p.id)
+        fam_labels: list[str] = []
+        fam_map: dict[str, str | None] = {}
+        for fam in fams:
+            others = [
+                self.tree.persons[oid].full_name()
+                for oid in fam.partner_ids
+                if oid != p.id and oid in self.tree.persons
+            ]
+            lbl = f"{p.full_name()} & {' & '.join(others)}" if others else f"{p.full_name()} (Einzel-Elternteil)"
+            fam_labels.append(lbl)
+            fam_map[lbl] = fam.id
+        new_single_lbl = f"{p.full_name()} (neue Einzel-Familie)"
+        if not fam_labels:
+            fam_labels.append(new_single_lbl)
+            fam_map[new_single_lbl] = None
+
+        fam_var = tk.StringVar(value=fam_labels[0])
+        child_var = tk.StringVar(value=labels[0])
+        crel_values = [self._child_rel_label(k) for k in CHILD_RELATION_TYPES]
+        crel_var = tk.StringVar(value=self._child_rel_label("biological"))
+
+        pad = {"padx": 14, "pady": (8, 0)}
+        ttk.Label(dlg, text="Familie / Partnerschaft:").pack(anchor=tk.W, **pad)
+        ttk.Combobox(dlg, textvariable=fam_var, values=fam_labels, state="readonly").pack(fill=tk.X, padx=14)
+
+        ttk.Label(dlg, text="Vorhandenes Kind:").pack(anchor=tk.W, **pad)
+        ttk.Combobox(dlg, textvariable=child_var, values=labels, state="readonly").pack(fill=tk.X, padx=14)
+
+        ttk.Label(dlg, text=i18n.tr("child_relation")).pack(anchor=tk.W, **pad)
+        ttk.Combobox(dlg, textvariable=crel_var, values=crel_values, state="readonly").pack(fill=tk.X, padx=14)
+
+        def do_assign() -> None:
+            cid = mapping.get(child_var.get())
+            if not cid:
+                return
+            crel_key = self._child_rel_key_from_label(crel_var.get())
+            fid = fam_map.get(fam_var.get())
+            self._push_undo()
+            if fid is None:
+                fam = self.tree.add_family()
+                fam.partner_ids = [p.id]
+                fid = fam.id
+            self.tree.link_existing_child(fid, cid, child_relation=crel_key)
+            dlg.destroy()
+            self._build_editor()
+            self.redraw(apply_first=False)
+
+        btns = ttk.Frame(dlg, padding=(14, 14))
+        btns.pack(fill=tk.X)
+        ttk.Button(btns, text=i18n.tr("apply"), command=do_assign, style="Accent.TButton").pack(
+            side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 6)
+        )
+        ttk.Button(btns, text="Abbrechen", command=dlg.destroy).pack(side=tk.LEFT, expand=True, fill=tk.X)
 
     # ---------------------------------------------------------- Zusatzfenster
     def open_search(self) -> None:
@@ -1219,6 +1642,461 @@ class StammbaumApp(tk.Tk):
         ]
         text.insert(tk.END, "\n".join(lines))
         text.configure(state=tk.DISABLED)
+
+    # ---------------------------------------------------------- Analyse-Werkzeuge
+    def open_relationship_calculator(self) -> None:
+        self.apply_editor_safely()
+        labels, mapping = self._person_picker_options(include_none=False)
+        if len(labels) < 2:
+            messagebox.showinfo(i18n.tr("relationship_calc"), "Mindestens zwei Personen im Stammbaum erforderlich.")
+            return
+
+        dlg = tk.Toplevel(self)
+        dlg.title(i18n.tr("relationship_calc"))
+        dlg.geometry("500x400")
+        dlg.transient(self)
+
+        rev_map = {pid: lbl for lbl, pid in mapping.items()}
+        default_a = rev_map.get(self.selected_id, labels[0]) if self.selected_id else labels[0]
+        default_b = labels[1] if labels[0] == default_a else labels[0]
+
+        p1_var = tk.StringVar(value=default_a)
+        p2_var = tk.StringVar(value=default_b)
+
+        top = ttk.Frame(dlg, padding=12)
+        top.pack(fill=tk.X)
+        ttk.Label(top, text="Person A:").pack(anchor=tk.W)
+        ttk.Combobox(top, textvariable=p1_var, values=labels, state="readonly").pack(fill=tk.X, pady=(2, 6))
+        ttk.Label(top, text="Person B:").pack(anchor=tk.W)
+        ttk.Combobox(top, textvariable=p2_var, values=labels, state="readonly").pack(fill=tk.X, pady=(2, 8))
+
+        result_lbl = ttk.Label(top, text="", font=("TkDefaultFont", 11, "bold"), wraplength=460)
+        detail_lbl = ttk.Label(top, text="", foreground="#555555", wraplength=460)
+
+        path_frame = ttk.LabelFrame(dlg, text="Verbindungspfad (Doppelklick zum Springen)", padding=8)
+        path_frame.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 12))
+        path_lst = tk.Listbox(path_frame)
+        path_sb = ttk.Scrollbar(path_frame, orient=tk.VERTICAL, command=path_lst.yview)
+        path_lst.configure(yscrollcommand=path_sb.set)
+        path_lst.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        path_sb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        path_ids: list[str] = []
+
+        def calculate() -> None:
+            pid1 = mapping.get(p1_var.get())
+            pid2 = mapping.get(p2_var.get())
+            if not pid1 or not pid2:
+                return
+            res = find_relationship(self.tree, pid1, pid2)
+            result_lbl.configure(text=res.get("label", "—"))
+            detail_lbl.configure(text=res.get("detail", ""))
+            path_lst.delete(0, tk.END)
+            path_ids.clear()
+            for idx, pid in enumerate(res.get("path", []), start=1):
+                person = self.tree.get_person(pid)
+                if person:
+                    path_ids.append(pid)
+                    path_lst.insert(tk.END, f"{idx}. {person.full_name()}  {person.life_span()}")
+
+        def jump_path(_event=None) -> None:
+            sel = path_lst.curselection()
+            if sel and sel[0] < len(path_ids):
+                self.select_person(path_ids[sel[0]], center=True)
+
+        path_lst.bind("<Double-Button-1>", jump_path)
+        ttk.Button(top, text="Verwandtschaft berechnen", command=calculate, style="Accent.TButton").pack(fill=tk.X, pady=(0, 8))
+        result_lbl.pack(anchor=tk.W)
+        detail_lbl.pack(anchor=tk.W, pady=(2, 0))
+        calculate()
+
+    def open_plausibility_check(self) -> None:
+        self.apply_editor_safely()
+        issues = check_plausibility(self.tree)
+
+        dlg = tk.Toplevel(self)
+        dlg.title(i18n.tr("plausibility_check"))
+        dlg.geometry("640x440")
+        dlg.transient(self)
+
+        header = ttk.Frame(dlg, padding=(12, 10, 12, 6))
+        header.pack(fill=tk.X)
+        errs = sum(1 for i in issues if i.get("severity") == "error")
+        warns = sum(1 for i in issues if i.get("severity") == "warning")
+        infos = sum(1 for i in issues if i.get("severity") == "info")
+        summary = (
+            f"Gefunden: {errs} Fehler · {warns} Warnungen · {infos} Hinweise (Doppelklick springt zur Person)"
+            if issues
+            else "Keine Auffälligkeiten gefunden – der Stammbaum wirkt plausibel!"
+        )
+        ttk.Label(header, text=summary, font=("TkDefaultFont", 9, "bold")).pack(anchor=tk.W)
+
+        frame = ttk.Frame(dlg, padding=(12, 0, 12, 12))
+        frame.pack(fill=tk.BOTH, expand=True)
+        lst = tk.Listbox(frame)
+        sb = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=lst.yview)
+        lst.configure(yscrollcommand=sb.set)
+        lst.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        sev_meta = {
+            "error": ("[FEHLER]", "#b02a2a"),
+            "warning": ("[WARNUNG]", "#9c6500"),
+            "info": ("[INFO]", "#2b5b84"),
+        }
+        for item in issues:
+            tag, fg = sev_meta.get(item.get("severity", "info"), ("[INFO]", "#333333"))
+            lst.insert(tk.END, f"{tag}  {item.get('message', '')}")
+            lst.itemconfig(tk.END, {"fg": fg})
+
+        def jump_issue(_event=None) -> None:
+            sel = lst.curselection()
+            if not sel or sel[0] >= len(issues):
+                return
+            pids = issues[sel[0]].get("person_ids") or []
+            if pids and pids[0] in self.tree.persons:
+                self.select_person(pids[0], center=True)
+
+        lst.bind("<Double-Button-1>", jump_issue)
+
+    def open_calendar(self) -> None:
+        self.apply_editor_safely()
+        entries = upcoming_calendar(self.tree, limit=40)
+
+        dlg = tk.Toplevel(self)
+        dlg.title(i18n.tr("calendar"))
+        dlg.geometry("620x460")
+        dlg.transient(self)
+
+        header = ttk.Frame(dlg, padding=(12, 10, 12, 6))
+        header.pack(fill=tk.X)
+        ttk.Label(
+            header,
+            text=f"Anstehende Geburtstage & Hochzeitstage ({len(entries)} Einträge · Doppelklick springt zur Person)",
+            font=("TkDefaultFont", 9, "bold"),
+        ).pack(anchor=tk.W)
+
+        frame = ttk.Frame(dlg, padding=(12, 0, 12, 12))
+        frame.pack(fill=tk.BOTH, expand=True)
+        lst = tk.Listbox(frame, font=("Consolas" if sys.platform == "win32" else "TkFixedFont", 9))
+        sb = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=lst.yview)
+        lst.configure(yscrollcommand=sb.set)
+        lst.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        if not entries:
+            lst.insert(tk.END, "Keine Geburtstage oder Jubiläen mit bekanntem Tag/Monat gefunden.")
+        else:
+            for item in entries:
+                days = item["days_until"]
+                when = "HEUTE!" if days == 0 else (f"in {days} Tag" if days == 1 else f"in {days} Tagen")
+                icon = "🎂" if item["kind"] == "birthday" else "💍"
+                sub = f" – {item['subtitle']}" if item.get("subtitle") else ""
+                lst.insert(tk.END, f"{item['next_date']} ({when:>12})  {icon} {item['title']}{sub}")
+
+        def jump_cal(_event=None) -> None:
+            sel = lst.curselection()
+            if not sel or sel[0] >= len(entries):
+                return
+            pids = entries[sel[0]].get("person_ids") or []
+            if pids and pids[0] in self.tree.persons:
+                self.select_person(pids[0], center=True)
+
+        lst.bind("<Double-Button-1>", jump_cal)
+
+    # ---------------------------------------------------------- KI-Assistent
+    def open_ai_settings(self) -> None:
+        cfg = load_ai_config()
+
+        dlg = tk.Toplevel(self)
+        dlg.title(i18n.tr("ai_settings"))
+        dlg.geometry("500x360")
+        dlg.transient(self)
+        dlg.grab_set()
+
+        provider_keys = list(PROVIDERS.keys())
+        prov_labels = [PROVIDERS[k]["label"] for k in provider_keys]
+        label_to_key = {PROVIDERS[k]["label"]: k for k in provider_keys}
+        cur_prov = cfg.effective_provider()
+
+        prov_var = tk.StringVar(value=PROVIDERS[cur_prov]["label"])
+        key_var = tk.StringVar(value=cfg.api_key)
+        base_var = tk.StringVar(value=cfg.base_url)
+        model_var = tk.StringVar(value=cfg.model)
+        show_key_var = tk.BooleanVar(value=False)
+
+        pad = {"padx": 14, "pady": (8, 0)}
+        ttk.Label(dlg, text="KI-Anbieter:").pack(anchor=tk.W, **pad)
+        prov_cb = ttk.Combobox(dlg, textvariable=prov_var, values=prov_labels, state="readonly")
+        prov_cb.pack(fill=tk.X, padx=14)
+
+        hint_lbl = ttk.Label(dlg, text="", foreground="#666666", wraplength=460)
+        hint_lbl.pack(anchor=tk.W, padx=14, pady=(2, 0))
+
+        ttk.Label(dlg, text="API-Schlüssel:").pack(anchor=tk.W, **pad)
+        key_row = ttk.Frame(dlg)
+        key_row.pack(fill=tk.X, padx=14)
+        key_ent = ttk.Entry(key_row, textvariable=key_var, show="*")
+        key_ent.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        def toggle_show() -> None:
+            key_ent.configure(show="" if show_key_var.get() else "*")
+
+        ttk.Checkbutton(key_row, text="Anzeigen", variable=show_key_var, command=toggle_show).pack(side=tk.LEFT, padx=(6, 0))
+
+        ttk.Label(dlg, text="Optionale Base-URL (leer = Standard des Anbieters):").pack(anchor=tk.W, **pad)
+        ttk.Entry(dlg, textvariable=base_var).pack(fill=tk.X, padx=14)
+
+        ttk.Label(dlg, text="Optionales Modell (leer = Standardmodell):").pack(anchor=tk.W, **pad)
+        ttk.Entry(dlg, textvariable=model_var).pack(fill=tk.X, padx=14)
+
+        def update_hint(_e=None) -> None:
+            pk = label_to_key.get(prov_var.get(), "mistral")
+            info = PROVIDERS[pk]
+            hint_lbl.configure(
+                text=f"Standard: Modell „{info['model']}“ · Env-Variable: {info['env_var']}"
+            )
+
+        prov_cb.bind("<<ComboboxSelected>>", update_hint)
+        update_hint()
+
+        def build_cfg() -> AIConfig:
+            pk = label_to_key.get(prov_var.get(), "mistral")
+            return AIConfig(
+                provider=pk,
+                api_key=key_var.get().strip(),
+                base_url=base_var.get().strip(),
+                model=model_var.get().strip(),
+            )
+
+        def do_test() -> None:
+            try:
+                reply = test_connection(build_cfg())
+                messagebox.showinfo("Verbindung erfolgreich", f"Antwort vom KI-Modell:\n\n{reply}", parent=dlg)
+            except Exception as exc:
+                messagebox.showerror("Verbindung fehlgeschlagen", str(exc), parent=dlg)
+
+        def do_save() -> None:
+            try:
+                saved_path = save_ai_config(build_cfg())
+                self.set_status(f"KI-Einstellungen gespeichert: {saved_path.name}")
+                dlg.destroy()
+            except Exception as exc:
+                messagebox.showerror("Fehler", str(exc), parent=dlg)
+
+        btns = ttk.Frame(dlg, padding=(14, 16))
+        btns.pack(fill=tk.X)
+        ttk.Button(btns, text="Verbindung testen", command=do_test).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(btns, text="Speichern", command=do_save, style="Accent.TButton").pack(
+            side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 6)
+        )
+        ttk.Button(btns, text="Abbrechen", command=dlg.destroy).pack(side=tk.LEFT)
+
+    def open_ai_quick_entry(self) -> None:
+        self.apply_editor_safely()
+        dlg = tk.Toplevel(self)
+        dlg.title(i18n.tr("ai_quick_entry"))
+        dlg.geometry("620x540")
+        dlg.transient(self)
+
+        ttk.Label(
+            dlg,
+            text=(
+                "Beschreiben Sie Personen und Beziehungen in freiem Text.\n"
+                "Beispiel: „Anna Müller, geb. Schmidt (*1982 in Berlin), und Max Weber (*1980) "
+                "sind unverheiratet und haben die gemeinsame Tochter Mia (*2012).“"
+            ),
+            wraplength=580,
+            padding=(12, 10, 12, 4),
+        ).pack(anchor=tk.W)
+
+        in_frame = ttk.Frame(dlg, padding=(12, 0, 12, 6))
+        in_frame.pack(fill=tk.BOTH, expand=True)
+        in_text = tk.Text(in_frame, height=8, wrap=tk.WORD)
+        in_sb = ttk.Scrollbar(in_frame, orient=tk.VERTICAL, command=in_text.yview)
+        in_text.configure(yscrollcommand=in_sb.set)
+        in_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        in_sb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        state: dict[str, object] = {"extracted": None}
+
+        preview_frame = ttk.LabelFrame(dlg, text="Vorschau (erkannte Personen & Familien)", padding=6)
+        preview_frame.pack(fill=tk.BOTH, expand=True, padx=12, pady=(4, 6))
+        prev_text = tk.Text(preview_frame, height=8, wrap=tk.WORD, state=tk.DISABLED)
+        prev_sb = ttk.Scrollbar(preview_frame, orient=tk.VERTICAL, command=prev_text.yview)
+        prev_text.configure(yscrollcommand=prev_sb.set)
+        prev_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        prev_sb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        btn_row = ttk.Frame(dlg, padding=(12, 4, 12, 12))
+        btn_row.pack(fill=tk.X)
+
+        merge_btn = ttk.Button(btn_row, text="In Stammbaum übernehmen", state="disabled", style="Accent.TButton")
+
+        def run_extract() -> None:
+            raw_txt = in_text.get("1.0", "end-1c").strip()
+            if not raw_txt:
+                messagebox.showwarning("Hinweis", "Bitte zuerst einen Text eingeben.", parent=dlg)
+                return
+            cfg = load_ai_config()
+            if not cfg.has_api_key():
+                if messagebox.askyesno(
+                    "Kein API-Schlüssel",
+                    "Es ist noch kein KI-API-Schlüssel hinterlegt.\nKI-Einstellungen jetzt öffnen?",
+                    parent=dlg,
+                ):
+                    self.open_ai_settings()
+                return
+            try:
+                extracted = extract_tree_from_text(raw_txt, cfg)
+                state["extracted"] = extracted
+                persons = extracted.get("persons", [])
+                families = extracted.get("families", [])
+                lines = [f"Erkannte Personen ({len(persons)}):"]
+                for p_item in persons:
+                    nm = f"{p_item.get('given_names', '')} {p_item.get('surname', '')}".strip() or "(ohne Name)"
+                    bn = f" geb. {p_item['birth_name']}" if p_item.get("birth_name") else ""
+                    bd = f" *{p_item['birth_date']}" if p_item.get("birth_date") else ""
+                    lines.append(f"  • {nm}{bn}{bd}")
+                lines.append(f"\nErkannte Familien / Beziehungen ({len(families)}):")
+                for f_item in families:
+                    rel = self._relation_label(f_item.get("relation_type", "married"))
+                    partners = ", ".join(f_item.get("partners", [])) or "—"
+                    children = ", ".join(f_item.get("children", [])) or "—"
+                    lines.append(f"  • [{rel}] Partner: {partners} → Kinder: {children}")
+                prev_text.configure(state=tk.NORMAL)
+                prev_text.delete("1.0", tk.END)
+                prev_text.insert(tk.END, "\n".join(lines))
+                prev_text.configure(state=tk.DISABLED)
+                merge_btn.configure(state="normal")
+            except Exception as exc:
+                messagebox.showerror("KI-Analyse fehlgeschlagen", str(exc), parent=dlg)
+
+        def do_merge() -> None:
+            extracted = state.get("extracted")
+            if not isinstance(extracted, dict):
+                return
+            self._push_undo()
+            added_p, added_f = merge_extracted_into_tree(self.tree, extracted)
+            if not self.tree.root_ids and self.tree.persons:
+                self.tree.root_ids = [next(iter(self.tree.persons))]
+            if not self.selected_id and self.tree.root_ids:
+                self.selected_id = self.tree.root_ids[0]
+            self._build_editor()
+            self.redraw(apply_first=False)
+            self.set_status(f"KI-Übernahme: +{added_p} Person(en), +{added_f} Familie(n)")
+            messagebox.showinfo(
+                "Übernommen",
+                f"{added_p} Person(en) und {added_f} Familie(n) in den Stammbaum übernommen.",
+                parent=dlg,
+            )
+            dlg.destroy()
+
+        merge_btn.configure(command=do_merge)
+        ttk.Button(btn_row, text="Mit KI analysieren", command=run_extract).pack(side=tk.LEFT, padx=(0, 8))
+        merge_btn.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 8))
+        ttk.Button(btn_row, text="Schließen", command=dlg.destroy).pack(side=tk.LEFT)
+
+    def open_chronicle_export_dialog(self) -> None:
+        self.apply_editor_safely()
+        dlg = tk.Toplevel(self)
+        dlg.title(i18n.tr("ai_chronicle"))
+        dlg.geometry("440x290")
+        dlg.transient(self)
+        dlg.grab_set()
+
+        pad = {"padx": 14, "pady": (10, 0)}
+        ttk.Label(dlg, text=i18n.tr("design")).pack(anchor=tk.W, **pad)
+        theme_var = tk.StringVar(value=self.theme_name.get())
+        ttk.Combobox(dlg, textvariable=theme_var, values=list(THEMES), state="readonly").pack(fill=tk.X, padx=14)
+
+        ttk.Label(dlg, text=i18n.tr("scope")).pack(anchor=tk.W, **pad)
+        scope_labels = [self._view_label(k) for k in VIEW_KEYS]
+        scope_var = tk.StringVar(value=self._view_label(self.view_mode_key))
+        ttk.Combobox(dlg, textvariable=scope_var, values=scope_labels, state="readonly").pack(fill=tk.X, padx=14)
+
+        use_ai_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            dlg,
+            text="Mit KI-Texten anreichern (Vorwort & Familien-Erzählung)",
+            variable=use_ai_var,
+        ).pack(anchor=tk.W, padx=14, pady=(12, 4))
+
+        def do_export() -> None:
+            cfg = load_ai_config() if use_ai_var.get() else None
+            if use_ai_var.get() and (cfg is None or not cfg.has_api_key()):
+                messagebox.showwarning(
+                    "Kein API-Schlüssel",
+                    "Kein KI-API-Schlüssel konfiguriert – Chronik wird ohne KI-Texte erstellt.",
+                    parent=dlg,
+                )
+                use_ai_var.set(False)
+                cfg = None
+            path = filedialog.asksaveasfilename(
+                title="Familienchronik speichern",
+                defaultextension=".html",
+                filetypes=[("HTML-Buch", "*.html *.htm")],
+                parent=dlg,
+            )
+            if not path:
+                return
+            scope_key = self._view_key_from_label(scope_var.get())
+            try:
+                out_path = generate_chronicle_html(
+                    self.tree,
+                    path,
+                    focus_id=self.selected_id if scope_key != "all" else None,
+                    view=scope_key,
+                    theme_name=theme_var.get(),
+                    config=cfg,
+                    use_ai=use_ai_var.get(),
+                )
+                self.set_status(f"Familienchronik exportiert: {out_path.name}")
+                if messagebox.askyesno(
+                    "Export erfolgreich",
+                    f"Familienchronik gespeichert:\n{out_path}\n\nJetzt im Browser öffnen?",
+                    parent=dlg,
+                ):
+                    try:
+                        _open_with_os(str(out_path))
+                    except Exception:
+                        pass
+                dlg.destroy()
+            except Exception as exc:
+                messagebox.showerror("Export fehlgeschlagen", str(exc), parent=dlg)
+
+        btns = ttk.Frame(dlg, padding=(14, 16))
+        btns.pack(fill=tk.X)
+        ttk.Button(btns, text="HTML-Buch erstellen…", command=do_export, style="Accent.TButton").pack(
+            side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 6)
+        )
+        ttk.Button(btns, text="Abbrechen", command=dlg.destroy).pack(side=tk.LEFT)
+
+    def generate_ai_bio_for_selected(self) -> None:
+        p = self._selected_or_root()
+        if not p:
+            return
+        self.apply_editor_safely()
+        cfg = load_ai_config()
+        if not cfg.has_api_key():
+            if messagebox.askyesno(
+                "Kein API-Schlüssel",
+                "Es ist noch kein KI-API-Schlüssel hinterlegt.\nKI-Einstellungen jetzt öffnen?",
+            ):
+                self.open_ai_settings()
+            return
+        try:
+            bio = suggest_person_bio(self.tree, p.id, cfg)
+            self._push_undo()
+            if p.notes.strip():
+                p.notes = p.notes.strip() + "\n\n" + bio.strip()
+            else:
+                p.notes = bio.strip()
+            self._build_editor()
+            self.set_status(f"KI-Biografie eingefügt für: {p.full_name()}")
+            messagebox.showinfo(i18n.tr("ai_bio"), f"Biografie in Notizen von {p.full_name()} eingefügt.")
+        except Exception as exc:
+            messagebox.showerror("KI-Biografie fehlgeschlagen", str(exc))
 
     # ---------------------------------------------------------- Design/Hintergrund
     def apply_design(self) -> None:
@@ -1397,6 +2275,7 @@ class StammbaumApp(tk.Tk):
         self._photo_refs.clear()
         self.canvas.configure(bg=self.bg_color.get())
         theme = get_theme(self.theme_name.get())
+        self._draw_legend(theme)
 
         # Hintergrundbild (gekachelt, unterstützt dank Pillow auch JPG/PNG/WEBP)
         if self.bg_image and os.path.isfile(self.bg_image):
@@ -1413,33 +2292,28 @@ class StammbaumApp(tk.Tk):
                 self.bg_image = None
 
         focus = self.selected_id if self.view_mode_key != "all" else None
-        sub = self.tree.subtree(focus, self.view_mode_key)
-        self._layout = layout_for_view(
-            sub,
-            sub.root_ids,
-            "ancestors" if self.view_mode_key == "ancestors" else "descendants",
-            focus,
-        )
+        if self.view_mode_key == "hourglass" and focus and focus in self.tree.persons:
+            sub = self.tree
+            self._layout = layout_for_view(self.tree, self.tree.root_ids, "hourglass", focus)
+        else:
+            sub = self.tree.subtree(focus, self.view_mode_key)
+            self._layout = layout_for_view(
+                sub,
+                sub.root_ids,
+                "ancestors" if self.view_mode_key == "ancestors" else "descendants",
+                focus,
+            )
         if not self._layout.nodes:
             self.set_status("—")
             return
 
         self._origin = (0.0, 0.0)
 
-        # 1. Verbindungslinien
+        # 1. Verbindungslinien (mit Stil, Farbe & Pill-Badges)
         for e in self._layout.edges:
-            lw = 2.4 if e.kind == "couple" else 1.8
-            self.canvas.create_line(
-                e.x1, e.y1, e.x2, e.y2, fill=theme["line"], width=lw, tags=("tree",)
-            )
-            if e.label:
-                mx, my = (e.x1 + e.x2) / 2, (e.y1 + e.y2) / 2 - 10
-                self.canvas.create_text(
-                    mx, my, text=e.label, fill=theme["subtext"],
-                    font=("TkDefaultFont", 8), tags=("tree",)
-                )
+            self._draw_edge(e, theme)
 
-        # 2. Personen-Karten
+        # 2. Personen-Karten (mit allen 5 card_style-Varianten)
         for n in self._layout.nodes:
             self._draw_person(sub, n, theme)
 
@@ -1453,6 +2327,101 @@ class StammbaumApp(tk.Tk):
             self.canvas.configure(scrollregion=(bbox[0] - pad, bbox[1] - pad, bbox[2] + pad, bbox[3] + pad))
         self.set_status(f"{len(self._layout.nodes)} {i18n.tr('persons_in_view')}")
 
+    def _edge_color(self, edge, theme: dict) -> str:
+        if edge.kind == "couple":
+            rel = getattr(edge, "relation_type", "") or "married"
+            if rel == "unmarried":
+                return theme.get("couple_unmarried", theme["accent"])
+            if rel in ("divorced", "separated"):
+                return theme.get("couple_divorced", theme["line"])
+            return theme.get("couple_married", theme["accent"])
+        return theme["line"]
+
+    def _draw_edge(self, e, theme: dict) -> None:
+        style = getattr(e, "style", "solid") or "solid"
+        color = self._edge_color(e, theme)
+        lw = 2.4 if e.kind == "couple" else 1.8
+
+        if style == "double":
+            dx = e.x2 - e.x1
+            dy = e.y2 - e.y1
+            length = math.hypot(dx, dy)
+            if length > 0.01:
+                off = 2.2
+                nx = -dy / length * off
+                ny = dx / length * off
+                sub_lw = max(1.2, lw * 0.65)
+                self.canvas.create_line(
+                    e.x1 + nx, e.y1 + ny, e.x2 + nx, e.y2 + ny,
+                    fill=color, width=sub_lw, tags=("tree",),
+                )
+                self.canvas.create_line(
+                    e.x1 - nx, e.y1 - ny, e.x2 - nx, e.y2 - ny,
+                    fill=color, width=sub_lw, tags=("tree",),
+                )
+            else:
+                self.canvas.create_line(e.x1, e.y1, e.x2, e.y2, fill=color, width=lw, tags=("tree",))
+        else:
+            kwargs: dict = {"fill": color, "width": lw, "tags": ("tree",)}
+            if style == "dashed":
+                kwargs["dash"] = (6, 4)
+            elif style == "dotted":
+                kwargs["dash"] = (2, 3)
+            self.canvas.create_line(e.x1, e.y1, e.x2, e.y2, **kwargs)
+
+        if e.label:
+            mx = (e.x1 + e.x2) / 2.0
+            my = (e.y1 + e.y2) / 2.0 - 13.0 if e.kind == "couple" else (e.y1 + e.y2) / 2.0
+            pill_w = max(24.0, len(e.label) * 6.4 + 12.0)
+            pill_h = 16.0
+            pill_fill = theme.get("box_fill", "#ffffff")
+            self.canvas.create_rectangle(
+                mx - pill_w / 2.0, my - pill_h / 2.0,
+                mx + pill_w / 2.0, my + pill_h / 2.0,
+                fill=pill_fill, outline=color, width=1.1, tags=("tree",),
+            )
+            txt_fill = color if e.kind == "couple" else theme["subtext"]
+            font_spec = ("TkDefaultFont", 8, "bold") if e.kind == "couple" else ("TkDefaultFont", 7)
+            self.canvas.create_text(
+                mx, my, text=e.label, fill=txt_fill, font=font_spec, tags=("tree",),
+            )
+
+    def _draw_legend(self, theme: dict) -> None:
+        if not hasattr(self, "legend_canvas") or not self.legend_canvas.winfo_exists():
+            return
+        lc = self.legend_canvas
+        lc.delete("all")
+        bg = theme.get("header_bg", theme["bg"])
+        lc.configure(bg=bg)
+        lc.create_line(0, 0, 2400, 0, fill=theme["line"], width=1)
+
+        items = [
+            (i18n.tr("legend_married"), "solid", theme.get("couple_married", theme["accent"])),
+            (i18n.tr("legend_unmarried"), "dashed", theme.get("couple_unmarried", theme["accent"])),
+            (i18n.tr("legend_partnership"), "double", theme.get("couple_married", theme["accent"])),
+            (i18n.tr("legend_divorced"), "dotted", theme.get("couple_divorced", theme["line"])),
+            (i18n.tr("legend_adopted"), "dashed", theme["line"]),
+        ]
+        cur_x = 12
+        cy = 14
+        for label, style, col in items:
+            if style == "double":
+                lc.create_line(cur_x, cy - 2, cur_x + 22, cy - 2, fill=col, width=1.4)
+                lc.create_line(cur_x, cy + 2, cur_x + 22, cy + 2, fill=col, width=1.4)
+            else:
+                kw: dict = {"fill": col, "width": 2.2}
+                if style == "dashed":
+                    kw["dash"] = (5, 3)
+                elif style == "dotted":
+                    kw["dash"] = (2, 2)
+                lc.create_line(cur_x, cy, cur_x + 22, cy, **kw)
+            cur_x += 28
+            tid = lc.create_text(
+                cur_x, cy, text=label, anchor=tk.W, fill=theme["text"], font=("TkDefaultFont", 8)
+            )
+            bb = lc.bbox(tid)
+            cur_x = (bb[2] if bb else cur_x + len(label) * 6) + 18
+
     def _draw_person(self, tree: FamilyTree, node, theme: dict) -> None:
         p = tree.get_person(node.person_id)
         if p is None:
@@ -1463,40 +2432,112 @@ class StammbaumApp(tk.Tk):
         ptag = "person:" + p.id
         tags = ("tree", ptag)
 
+        card_style = theme.get("card_style", "classic")
+        fill = theme.get(p.gender, theme["diverse"]) if p.gender in ("m", "f") else theme["diverse"]
+        bar_key = {"m": "male_bar", "f": "female_bar"}.get(p.gender, "diverse_bar")
+        bar_color = theme.get(bar_key, theme["accent"])
+        header_bg = theme.get("header_bg", fill)
+        selected = p.id == self.selected_id
+        outline = theme["accent"] if selected else theme["box_outline"]
+        lw = 3.0 if selected else 1.5
+
         # Schatten
         shadow = theme.get("box_shadow")
         if shadow:
+            sh_off = 4 if card_style in ("modern", "ornate") else 3
             self.canvas.create_rectangle(
-                left + 3, top + 3, right + 3, bottom + 3,
+                left + sh_off, top + sh_off, right + sh_off, bottom + sh_off,
                 fill=shadow, outline="", tags=tags,
             )
 
-        # Kartenkörper
-        fill = theme.get(p.gender, theme["diverse"]) if p.gender in ("m", "f") else theme["diverse"]
-        selected = p.id == self.selected_id
-        outline = theme["accent"] if selected else theme["box_outline"]
-        lw = 3 if selected else 1.4
-        self.canvas.create_rectangle(
-            left, top, right, bottom, fill=fill, outline=outline, width=lw, tags=tags
-        )
+        # Kartenkörper je nach card_style
+        content_left = left + 8
+        content_top_shift = 0.0
 
-        # Farbstreifen links
-        bar_key = {"m": "male_bar", "f": "female_bar"}.get(p.gender, "diverse_bar")
-        bar_w = 6
-        self.canvas.create_rectangle(
-            left + 1, top + 1, left + bar_w, bottom - 1,
-            fill=theme.get(bar_key, theme["accent"]), outline="", tags=tags,
-        )
+        if card_style == "modern":
+            self.canvas.create_rectangle(
+                left, top, right, bottom, fill=fill, outline=outline, width=lw, tags=tags
+            )
+            # Kräftiger oberer Farbstreifen
+            self.canvas.create_rectangle(
+                left + 1, top + 1, right - 1, top + 6, fill=bar_color, outline="", tags=tags
+            )
+            content_left = left + 8
+            content_top_shift = 3.0
+        elif card_style == "double_border":
+            self.canvas.create_rectangle(
+                left, top, right, bottom, fill=fill, outline=outline, width=lw, tags=tags
+            )
+            # Innerer Zierrahmen
+            self.canvas.create_rectangle(
+                left + 4, top + 4, right - 4, bottom - 4,
+                fill="", outline=theme["accent"], width=1.0, tags=tags,
+            )
+            self.canvas.create_rectangle(
+                left + 5, top + 5, left + 9, bottom - 5, fill=bar_color, outline="", tags=tags
+            )
+            content_left = left + 13
+        elif card_style == "banner":
+            self.canvas.create_rectangle(
+                left, top, right, bottom, fill=fill, outline=outline, width=lw, tags=tags
+            )
+            # Oberes Banner mit Header-Tönung + Akzentlinie
+            self.canvas.create_rectangle(
+                left + 1, top + 1, right - 1, top + 14, fill=header_bg, outline="", tags=tags
+            )
+            self.canvas.create_rectangle(
+                left + 1, top + 1, right - 1, top + 4, fill=bar_color, outline="", tags=tags
+            )
+            self.canvas.create_line(
+                left + 1, top + 14, right - 1, top + 14, fill=bar_color, width=1.0, tags=tags
+            )
+            content_left = left + 8
+            content_top_shift = 6.0
+        elif card_style == "ornate":
+            self.canvas.create_rectangle(
+                left, top, right, bottom, fill=fill, outline=outline, width=lw, tags=tags
+            )
+            # Subtile Kopfzeilen-Tönung
+            self.canvas.create_rectangle(
+                left + 4, top + 4, right - 4, top + 16, fill=header_bg, outline="", tags=tags
+            )
+            # Doppelter Zierrahmen
+            self.canvas.create_rectangle(
+                left + 4, top + 4, right - 4, bottom - 4,
+                fill="", outline=theme["box_outline"], width=1.0, tags=tags,
+            )
+            # Vier Eck-Ornamente
+            c_sz = 6
+            acc = theme["accent"]
+            for cx, cy in (
+                (left + 4, top + 4),
+                (right - 4 - c_sz, top + 4),
+                (left + 4, bottom - 4 - c_sz),
+                (right - 4 - c_sz, bottom - 4 - c_sz),
+            ):
+                self.canvas.create_rectangle(
+                    cx, cy, cx + c_sz, cy + c_sz, fill=acc, outline="", tags=tags
+                )
+            content_left = left + 12
+        else:  # "classic"
+            self.canvas.create_rectangle(
+                left, top, right, bottom, fill=fill, outline=outline, width=lw, tags=tags
+            )
+            self.canvas.create_rectangle(
+                left + 1, top + 1, left + 6, bottom - 1, fill=bar_color, outline="", tags=tags
+            )
+            content_left = left + 14
 
         # Foto-Thumbnail
-        text_left = left + bar_w + 8
+        text_left = content_left
+        cy = y + content_top_shift
         if p.photo and os.path.isfile(p.photo):
-            img = _load_tk_image(p.photo, 46, 46)
+            img = _load_tk_image(p.photo, 44, 44)
             if img is not None:
                 self._photo_refs.append(img)
-                px = left + bar_w + 29
-                self.canvas.create_image(px, y, image=img, tags=tags)
-                text_left = left + bar_w + 56
+                px = content_left + 21
+                self.canvas.create_image(px, cy, image=img, tags=tags)
+                text_left = content_left + 46
 
         text_w = max(right - 8 - text_left, 40)
         text_cx = text_left + text_w / 2
@@ -1504,24 +2545,24 @@ class StammbaumApp(tk.Tk):
 
         if birth_sub:
             self.canvas.create_text(
-                text_cx, y - 18, text=p.full_name(), fill=theme["text"],
+                text_cx, cy - 17, text=p.full_name(), fill=theme["text"],
                 font=("TkDefaultFont", 9, "bold"), width=text_w, justify=tk.CENTER, tags=tags,
             )
             self.canvas.create_text(
-                text_cx, y + 2, text=birth_sub, fill=theme["subtext"],
+                text_cx, cy + 2, text=birth_sub, fill=theme["subtext"],
                 font=("TkDefaultFont", 8), width=text_w, justify=tk.CENTER, tags=tags,
             )
             self.canvas.create_text(
-                text_cx, y + 20, text=p.life_span(), fill=theme["subtext"],
+                text_cx, cy + 19, text=p.life_span(), fill=theme["subtext"],
                 font=("TkDefaultFont", 8), width=text_w, justify=tk.CENTER, tags=tags,
             )
         else:
             self.canvas.create_text(
-                text_cx, y - 10, text=p.full_name(), fill=theme["text"],
+                text_cx, cy - 10, text=p.full_name(), fill=theme["text"],
                 font=("TkDefaultFont", 9, "bold"), width=text_w, justify=tk.CENTER, tags=tags,
             )
             self.canvas.create_text(
-                text_cx, y + 14, text=p.life_span(), fill=theme["subtext"],
+                text_cx, cy + 13, text=p.life_span(), fill=theme["subtext"],
                 font=("TkDefaultFont", 8), width=text_w, justify=tk.CENTER, tags=tags,
             )
 

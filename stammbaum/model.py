@@ -29,6 +29,22 @@ EVENT_KINDS = [
 
 GENDER_LABELS = {"m": "männlich", "f": "weiblich", "d": "divers"}
 
+RELATION_TYPES = [
+    "married",
+    "unmarried",
+    "partnership",
+    "divorced",
+    "separated",
+    "widowed",
+]
+
+CHILD_RELATION_TYPES = [
+    "biological",
+    "adopted",
+    "foster",
+    "step",
+]
+
 _MONTH_MAP = {
     "januar": 1, "jan": 1, "january": 1,
     "februar": 2, "feb": 2, "february": 2,
@@ -176,6 +192,11 @@ class Family:
     divorce_place: str = ""
     note: str = ""
     events: list[Event] = field(default_factory=list)
+    relation_type: str = "married"
+    child_relations: dict[str, str] = field(default_factory=dict)
+
+    def child_relation(self, cid: str) -> str:
+        return self.child_relations.get(cid, "biological")
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -184,15 +205,29 @@ class Family:
 
     @staticmethod
     def from_dict(d: dict) -> "Family":
+        divorce_date = str(d.get("divorce_date", ""))
+        raw_rel = d.get("relation_type")
+        if raw_rel:
+            relation_type = str(raw_rel)
+        else:
+            relation_type = "divorced" if divorce_date.strip() else "married"
+        raw_cr = d.get("child_relations")
+        child_relations = (
+            {str(k): str(v) for k, v in raw_cr.items()}
+            if isinstance(raw_cr, dict)
+            else {}
+        )
         f = Family(
             id=str(d.get("id") or new_id()),
             partner_ids=[str(p) for p in d.get("partner_ids", [])],
             child_ids=[str(c) for c in d.get("child_ids", [])],
             marriage_date=str(d.get("marriage_date", "")),
             marriage_place=str(d.get("marriage_place", "")),
-            divorce_date=str(d.get("divorce_date", "")),
+            divorce_date=divorce_date,
             divorce_place=str(d.get("divorce_place", "")),
             note=str(d.get("note", "")),
+            relation_type=relation_type,
+            child_relations=child_relations,
         )
         f.events = [Event.from_dict(e) for e in d.get("events", [])]
         return f
@@ -220,6 +255,7 @@ class FamilyTree:
         for fid, fam in self.families.items():
             fam.partner_ids = [p for p in fam.partner_ids if p != pid]
             fam.child_ids = [c for c in fam.child_ids if c != pid]
+            fam.child_relations.pop(pid, None)
             if not fam.partner_ids and not fam.child_ids:
                 empty_fams.append(fid)
         for fid in empty_fams:
@@ -315,6 +351,105 @@ class FamilyTree:
         fam.partner_ids = [p.id]
         fam.child_ids = [child_pid]
         return p, fam
+
+    def link_partners(self, pid1: str, pid2: str, relation_type: str = "married") -> Family:
+        """Verknüpft zwei bestehende Personen als Partner oder aktualisiert eine bestehende Familie."""
+        if pid1 == pid2:
+            raise ValueError("Eine Person kann nicht mit sich selbst verknüpft werden.")
+        rel = relation_type or "married"
+        pair = {pid1, pid2}
+        for fam in self.families.values():
+            if set(fam.partner_ids) == pair:
+                fam.relation_type = rel
+                return fam
+        fam = self.add_family()
+        fam.partner_ids = [pid1, pid2]
+        fam.relation_type = rel
+        return fam
+
+    def set_parents_for_child(
+        self,
+        child_pid: str,
+        parent1_id: str | None,
+        parent2_id: str | None,
+        relation_type: str = "unmarried",
+        child_relation: str = "biological",
+    ) -> Family | None:
+        """Setzt die Eltern eines Kindes flexibel (0, 1 oder 2 Eltern, auch unverheiratet)."""
+        desired_parents: list[str] = []
+        for pid in (parent1_id, parent2_id):
+            if pid and pid != child_pid and pid in self.persons and pid not in desired_parents:
+                desired_parents.append(pid)
+
+        target_fam: Family | None = None
+        if desired_parents:
+            desired_set = set(desired_parents)
+            for fam in self.families.values():
+                if set(fam.partner_ids) == desired_set:
+                    target_fam = fam
+                    break
+
+        empty_fams: list[str] = []
+        for fid, fam in self.families.items():
+            if target_fam is not None and fid == target_fam.id:
+                continue
+            if child_pid in fam.child_ids:
+                fam.child_ids = [c for c in fam.child_ids if c != child_pid]
+                fam.child_relations.pop(child_pid, None)
+                if not fam.child_ids and (
+                    not fam.partner_ids
+                    or (
+                        len(fam.partner_ids) == 1
+                        and not fam.marriage_date
+                        and not fam.divorce_date
+                        and not fam.note
+                        and not fam.events
+                    )
+                ):
+                    empty_fams.append(fid)
+        for fid in empty_fams:
+            self.families.pop(fid, None)
+
+        if not desired_parents:
+            return None
+
+        if target_fam is None:
+            target_fam = self.add_family()
+            target_fam.partner_ids = desired_parents
+            target_fam.relation_type = relation_type or "unmarried"
+
+        if child_pid not in target_fam.child_ids:
+            target_fam.child_ids.append(child_pid)
+        target_fam.child_relations[child_pid] = child_relation or "biological"
+        return target_fam
+
+    def link_existing_child(self, fam_id: str, child_pid: str, child_relation: str = "biological") -> None:
+        """Verknüpft eine bestehende Person als Kind einer bestehenden Familie."""
+        fam = self.families.get(fam_id)
+        if fam is None or child_pid not in self.persons:
+            return
+        if child_pid in fam.partner_ids:
+            return
+        if child_pid not in fam.child_ids:
+            fam.child_ids.append(child_pid)
+        fam.child_relations[child_pid] = child_relation or "biological"
+
+    def unlink_child(self, fam_id: str, child_pid: str) -> None:
+        """Entfernt ein Kind aus einer Familie."""
+        fam = self.families.get(fam_id)
+        if fam is None:
+            return
+        fam.child_ids = [c for c in fam.child_ids if c != child_pid]
+        fam.child_relations.pop(child_pid, None)
+        if not fam.partner_ids and not fam.child_ids:
+            self.families.pop(fam_id, None)
+
+    def set_family_relation(self, fam_id: str, relation_type: str) -> None:
+        """Ändert den Beziehungstyp einer Familie."""
+        fam = self.families.get(fam_id)
+        if fam is None:
+            return
+        fam.relation_type = relation_type or "married"
 
     def top_roots(self) -> list[str]:
         """Ermittelt alle obersten Wurzelpersonen (ohne Eltern im Baum).
@@ -419,6 +554,12 @@ class FamilyTree:
                     divorce_place=fam.divorce_place,
                     note=fam.note,
                     events=list(fam.events),
+                    relation_type=fam.relation_type,
+                    child_relations={
+                        cid: fam.child_relations[cid]
+                        for cid in c_ids
+                        if cid in fam.child_relations
+                    },
                 )
         if mode == "descendants" and focus_id and focus_id in sub.persons:
             sub.root_ids = [focus_id]

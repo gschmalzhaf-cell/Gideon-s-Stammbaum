@@ -1,6 +1,6 @@
 ; Inno Setup 6 Installationsskript für Gideon's Stammbaum (Windows)
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.1.0"
 #endif
 
 #define MyAppName "Gideon's Stammbaum"
@@ -38,7 +38,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "associate"; Description: "Stammbaum-Dateien (.stammbaum.json / .stammbaum.enc) mit {#MyAppName} verknüpfen"; GroupDescription: "Dateiverknüpfungen:"
+Name: "associate"; Description: "Stammbaum-Dateien (.stammbaum.enc / .stammbaum.zip) mit {#MyAppName} verknüpfen"; GroupDescription: "Dateiverknüpfungen:"
 
 [Files]
 Source: "..\dist\GideonsStammbaum\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -49,8 +49,9 @@ Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Registry]
-; Dateiverknüpfung für .stammbaum.json (über .json-Endung vermeiden wir Konflikte, daher eigene Endung .stammbaum und .enc)
+; Dateiverknüpfung für .stammbaum.enc und .stammbaum.zip
 Root: HKA; Subkey: "Software\Classes\.stammbaum.enc"; ValueType: string; ValueName: ""; ValueData: "GideonsStammbaum.File"; Flags: uninsdeletevalue; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\.stammbaum.zip"; ValueType: string; ValueName: ""; ValueData: "GideonsStammbaum.File"; Flags: uninsdeletevalue; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\GideonsStammbaum.File"; ValueType: string; ValueName: ""; ValueData: "Gideon's Stammbaum Datei"; Flags: uninsdeletekey; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\GideonsStammbaum.File\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\GideonsStammbaum.File\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: associate

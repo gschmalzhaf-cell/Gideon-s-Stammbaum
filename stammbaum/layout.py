@@ -1,4 +1,4 @@
-"""Layout-Engine: berechnet Positionen für Nachfahren- und Ahnenbaum.
+"""Layout-Engine: berechnet Positionen für Nachfahren-, Ahnen- und Sanduhrbaum.
 
 Reine Logik (ohne GUI), vollständig testbar. Koordinaten sind die
 Mittelpunkte der Personen-Boxen. Alle Verbindungen werden als saubere
@@ -18,6 +18,12 @@ COUPLE_GAP = 24.0  # Abstand zwischen Partner-Boxen
 V_GAP = 64.0       # vertikaler Abstand zwischen Generationen (Rand zu Rand)
 MARGIN = 24.0
 
+_CHILD_RELATION_LABELS = {
+    "adopted": "adopt.",
+    "foster": "Pflege",
+    "step": "Stief",
+}
+
 
 @dataclass
 class Node:
@@ -33,8 +39,10 @@ class Edge:
     y1: float
     x2: float
     y2: float
-    kind: str = "line"  # "line" | "couple" | "child"
-    label: str = ""     # z. B. Hochzeitsjahr ("1974")
+    kind: str = "line"       # "line" | "couple" | "child"
+    label: str = ""          # z. B. Hochzeitsjahr ("oo 1974") oder "adopt."
+    style: str = "solid"     # "solid" | "dashed" | "dotted" | "double"
+    relation_type: str = ""  # "married"|"unmarried"|"partnership"|"divorced"|"separated"|"widowed"|"adopted"|"foster"|"step"|""
 
 
 @dataclass
@@ -55,7 +63,42 @@ def _extract_year(date_text: str) -> str:
     return date_text.strip()
 
 
+def _family_relation_type(fam: Family) -> str:
+    rel = getattr(fam, "relation_type", "married") or "married"
+    if rel == "married" and fam.divorce_date and not fam.marriage_date:
+        return "divorced"
+    return rel
+
+
+def _relation_edge_style(rel: str) -> str:
+    return {
+        "married": "solid",
+        "widowed": "solid",
+        "unmarried": "dashed",
+        "separated": "dashed",
+        "divorced": "dotted",
+        "partnership": "double",
+    }.get(rel, "solid")
+
+
 def _family_label(fam: Family) -> str:
+    rel = _family_relation_type(fam)
+    if rel == "divorced":
+        yr = _extract_year(fam.divorce_date) if fam.divorce_date else ""
+        return f"o|o {yr}" if yr else "o|o"
+    if rel == "separated":
+        yr = _extract_year(fam.divorce_date) if fam.divorce_date else ""
+        return f"o/o {yr}" if yr else "o/o"
+    if rel == "unmarried":
+        yr = _extract_year(fam.marriage_date) if fam.marriage_date else ""
+        return f"♥ {yr}" if yr else "♥"
+    if rel == "partnership":
+        yr = _extract_year(fam.marriage_date) if fam.marriage_date else ""
+        return f"∞ {yr}" if yr else "∞"
+    if rel == "widowed":
+        yr = _extract_year(fam.marriage_date) if fam.marriage_date else ""
+        return f"† {yr}" if yr else "†"
+    # married (Standard)
     if fam.marriage_date:
         yr = _extract_year(fam.marriage_date)
         return f"oo {yr}" if yr else "oo"
@@ -70,6 +113,7 @@ def _add_orthogonal_children_edges(
     parent_x: float,
     parent_bottom_y: float,
     child_centers: list[tuple[float, float]],
+    child_relations: list[str] | None = None,
 ) -> None:
     """Verbindet Elternpunkt mit allen Kindern über eine saubere waagerechte Linie."""
     if not child_centers:
@@ -83,12 +127,35 @@ def _add_orthogonal_children_edges(
     right_x = max(max(xs), parent_x)
     if right_x - left_x > 0.5:
         layout.edges.append(Edge(left_x, mid_y, right_x, mid_y, kind="child"))
-    for cx, cy in child_centers:
-        layout.edges.append(Edge(cx, mid_y, cx, cy - BOX_H / 2, kind="child"))
+    for idx, (cx, cy) in enumerate(child_centers):
+        crel = (
+            child_relations[idx]
+            if (child_relations and idx < len(child_relations))
+            else "biological"
+        )
+        if crel and crel != "biological":
+            layout.edges.append(
+                Edge(
+                    cx,
+                    mid_y,
+                    cx,
+                    cy - BOX_H / 2,
+                    kind="child",
+                    label=_CHILD_RELATION_LABELS.get(crel, crel),
+                    style="dashed",
+                    relation_type=crel,
+                )
+            )
+        else:
+            layout.edges.append(Edge(cx, mid_y, cx, cy - BOX_H / 2, kind="child"))
 
 
-def layout_descendants(tree: FamilyTree, root_ids: list[str] | None = None) -> Layout:
-    """Nachfahrenbaum: Wurzeln oben, Kinder darunter (Paare nebeneinander)."""
+def _layout_descendants_core(
+    tree: FamilyTree,
+    root_ids: list[str] | None = None,
+    include_unclaimed: bool = True,
+) -> Layout:
+    """Kern-Implementierung des Nachfahren-Layouts."""
     layout = Layout()
     if not tree.persons:
         return layout
@@ -104,7 +171,7 @@ def layout_descendants(tree: FamilyTree, root_ids: list[str] | None = None) -> L
     class _Unit:
         primary: str
         partners: list[tuple[str, Family]]
-        children_by_fam: list[tuple[int, list["_Unit"]]]  # (partner_idx oder -1, child_units)
+        children_by_fam: list[tuple[int, Family, list["_Unit"]]]
         width: float = BOX_W
 
     def build_unit(pid: str) -> _Unit | None:
@@ -130,7 +197,7 @@ def layout_descendants(tree: FamilyTree, root_ids: list[str] | None = None) -> L
             else:
                 fam_partner_idx[fam.id] = -1
 
-        children_by_fam: list[tuple[int, list[_Unit]]] = []
+        children_by_fam: list[tuple[int, Family, list[_Unit]]] = []
         for fam in fams:
             c_units: list[_Unit] = []
             for cid in fam.child_ids:
@@ -138,12 +205,12 @@ def layout_descendants(tree: FamilyTree, root_ids: list[str] | None = None) -> L
                 if cu is not None:
                     c_units.append(cu)
             if c_units:
-                children_by_fam.append((fam_partner_idx.get(fam.id, -1), c_units))
+                children_by_fam.append((fam_partner_idx.get(fam.id, -1), fam, c_units))
 
         unit = _Unit(primary=pid, partners=partners, children_by_fam=children_by_fam)
         num_boxes = 1 + len(partners)
         own_w = num_boxes * BOX_W + max(0, num_boxes - 1) * COUPLE_GAP
-        all_children = [cu for _, c_list in children_by_fam for cu in c_list]
+        all_children = [cu for _, _, c_list in children_by_fam for cu in c_list]
         if all_children:
             children_w = sum(cu.width for cu in all_children) + H_GAP * (len(all_children) - 1)
             unit.width = max(own_w, children_w)
@@ -157,12 +224,13 @@ def layout_descendants(tree: FamilyTree, root_ids: list[str] | None = None) -> L
         if u is not None:
             root_units.append(u)
 
-    # Eventuell noch nicht erreichte Personen (z. B. neu hinzugefügte Einzelpersonen)
-    for pid in tree.persons:
-        if pid not in claimed:
-            u = build_unit(pid)
-            if u is not None:
-                root_units.append(u)
+    if include_unclaimed:
+        # Eventuell noch nicht erreichte Personen (z. B. neu hinzugefügte Einzelpersonen)
+        for pid in tree.persons:
+            if pid not in claimed:
+                u = build_unit(pid)
+                if u is not None:
+                    root_units.append(u)
 
     def place_unit(unit: _Unit, left_x: float, y: float) -> float:
         """Platziert Einheit in [left_x, left_x + unit.width] und liefert center_x."""
@@ -179,6 +247,7 @@ def layout_descendants(tree: FamilyTree, root_ids: list[str] | None = None) -> L
             box_xs.append(px)
             layout.nodes.append(Node(x=px, y=y, person_id=partner_id))
             prev_x = box_xs[idx]
+            rel = _family_relation_type(fam)
             layout.edges.append(
                 Edge(
                     prev_x + BOX_W / 2,
@@ -187,28 +256,37 @@ def layout_descendants(tree: FamilyTree, root_ids: list[str] | None = None) -> L
                     y,
                     kind="couple",
                     label=_family_label(fam),
+                    style=_relation_edge_style(rel),
+                    relation_type=rel,
                 )
             )
 
-        all_children = [cu for _, c_list in unit.children_by_fam for cu in c_list]
+        all_children = [cu for _, _, c_list in unit.children_by_fam for cu in c_list]
         if all_children:
             children_w = sum(cu.width for cu in all_children) + H_GAP * (len(all_children) - 1)
             cx = center_x - children_w / 2
             child_y = y + BOX_H + V_GAP
-            for p_idx, c_list in unit.children_by_fam:
+            for p_idx, fam, c_list in unit.children_by_fam:
                 child_centers: list[tuple[float, float]] = []
+                fam_crels = getattr(fam, "child_relations", {}) or {}
+                c_rels: list[str] = []
                 for cu in c_list:
                     child_cx = place_unit(cu, cx, child_y)
                     child_centers.append((child_cx, child_y))
+                    c_rels.append(fam_crels.get(cu.primary, "biological"))
                     cx += cu.width + H_GAP
                 if p_idx >= 0 and (p_idx + 1) < len(box_xs):
                     # Verbindung startet mittig zwischen beiden Partnern
-                    anchor_x = (box_xs[0] + box_xs[p_idx + 1]) / 2 if p_idx == 0 else (box_xs[p_idx] + box_xs[p_idx + 1]) / 2
+                    anchor_x = (
+                        (box_xs[0] + box_xs[p_idx + 1]) / 2
+                        if p_idx == 0
+                        else (box_xs[p_idx] + box_xs[p_idx + 1]) / 2
+                    )
                     anchor_y = y
                 else:
                     anchor_x = box_xs[0]
                     anchor_y = y + BOX_H / 2
-                _add_orthogonal_children_edges(layout, anchor_x, anchor_y, child_centers)
+                _add_orthogonal_children_edges(layout, anchor_x, anchor_y, child_centers, c_rels)
 
         return center_x
 
@@ -220,6 +298,11 @@ def layout_descendants(tree: FamilyTree, root_ids: list[str] | None = None) -> L
 
     _finalize_bounds(layout)
     return layout
+
+
+def layout_descendants(tree: FamilyTree, root_ids: list[str] | None = None) -> Layout:
+    """Nachfahrenbaum: Wurzeln oben, Kinder darunter (Paare nebeneinander)."""
+    return _layout_descendants_core(tree, root_ids, include_unclaimed=True)
 
 
 def layout_ancestors(tree: FamilyTree, person_id: str, max_generations: int = 8) -> Layout:
@@ -261,6 +344,13 @@ def layout_ancestors(tree: FamilyTree, person_id: str, max_generations: int = 8)
 
     top_gen = max_depth(root)
 
+    def _child_rel_for(child_pid: str) -> str:
+        for fam in tree.parent_families(child_pid):
+            crels = getattr(fam, "child_relations", {}) or {}
+            if child_pid in crels and crels[child_pid] != "biological":
+                return crels[child_pid]
+        return "biological"
+
     def place_anc(node: _AncNode, left_x: float) -> tuple[float, float]:
         cx = left_x + node.width / 2
         # Höchste Generation (top_gen) liegt oben bei MARGIN + BOX_H/2
@@ -280,7 +370,22 @@ def layout_ancestors(tree: FamilyTree, person_id: str, max_generations: int = 8)
             child_top = y - BOX_H / 2
             parent_bottom = parent_centers[0][1] + BOX_H / 2
             mid_y = parent_bottom + (child_top - parent_bottom) * 0.5
-            layout.edges.append(Edge(cx, child_top, cx, mid_y, kind="child"))
+            crel = _child_rel_for(node.person_id)
+            if crel != "biological":
+                layout.edges.append(
+                    Edge(
+                        cx,
+                        child_top,
+                        cx,
+                        mid_y,
+                        kind="child",
+                        label=_CHILD_RELATION_LABELS.get(crel, crel),
+                        style="dashed",
+                        relation_type=crel,
+                    )
+                )
+            else:
+                layout.edges.append(Edge(cx, child_top, cx, mid_y, kind="child"))
             xs = [pcx for pcx, _ in parent_centers]
             left_e = min(min(xs), cx)
             right_e = max(max(xs), cx)
@@ -293,6 +398,64 @@ def layout_ancestors(tree: FamilyTree, person_id: str, max_generations: int = 8)
     place_anc(root, MARGIN)
     _finalize_bounds(layout)
     return layout
+
+
+def layout_hourglass(
+    tree: FamilyTree,
+    focus_id: str,
+    max_ancestor_generations: int = 6,
+) -> Layout:
+    """Sanduhr-Layout: Fokusperson (mit Partnern) in der Mitte, Ahnen oben, Nachfahren unten."""
+    combined = Layout()
+    if focus_id not in tree.persons:
+        return combined
+
+    # Untere Hälfte: Fokusperson + Partner in der obersten Zeile, Nachfahren darunter
+    desc_layout = _layout_descendants_core(tree, [focus_id], include_unclaimed=False)
+    # Obere Hälfte: Fokusperson in der untersten Zeile, Ahnen darüber
+    anc_layout = layout_ancestors(tree, focus_id, max_generations=max_ancestor_generations)
+
+    desc_map = desc_layout.node_map()
+    anc_map = anc_layout.node_map()
+    desc_focus = desc_map.get(focus_id)
+    anc_focus = anc_map.get(focus_id)
+
+    if desc_focus is None:
+        return anc_layout
+
+    # Alle Knoten und Kanten der unteren Hälfte übernehmen
+    combined.nodes.extend(desc_layout.nodes)
+    combined.edges.extend(desc_layout.edges)
+    desc_ids = set(desc_map.keys())
+
+    if anc_focus is not None:
+        dx = desc_focus.x - anc_focus.x
+        dy = desc_focus.y - anc_focus.y
+        for n in anc_layout.nodes:
+            # Fokusperson selbst (und eventuelle Duplikate aus der unteren Hälfte) auslassen
+            if n.person_id == focus_id and abs(n.y - anc_focus.y) < 1.0:
+                continue
+            if n.person_id in desc_ids:
+                continue
+            combined.nodes.append(
+                Node(x=n.x + dx, y=n.y + dy, person_id=n.person_id, partner_id=n.partner_id)
+            )
+        for e in anc_layout.edges:
+            combined.edges.append(
+                Edge(
+                    x1=e.x1 + dx,
+                    y1=e.y1 + dy,
+                    x2=e.x2 + dx,
+                    y2=e.y2 + dy,
+                    kind=e.kind,
+                    label=e.label,
+                    style=e.style,
+                    relation_type=e.relation_type,
+                )
+            )
+
+    _finalize_bounds(combined)
+    return combined
 
 
 def _finalize_bounds(layout: Layout) -> None:
@@ -328,4 +491,6 @@ def layout_for_view(
 ) -> Layout:
     if view == "ancestors" and focus_id and focus_id in tree.persons:
         return layout_ancestors(tree, focus_id)
+    if view == "hourglass" and focus_id and focus_id in tree.persons:
+        return layout_hourglass(tree, focus_id)
     return layout_descendants(tree, root_ids)
