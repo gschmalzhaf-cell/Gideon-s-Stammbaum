@@ -7,16 +7,25 @@ orthogonale (rechtwinklige) Stammbaum-Linien erzeugt.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
+import math
 
 from .model import Family, FamilyTree
 
 BOX_W = 200.0
 BOX_H = 72.0
-H_GAP = 32.0       # horizontaler Abstand zwischen Zweigen/Geschwistern
-COUPLE_GAP = 24.0  # Abstand zwischen Partner-Boxen
-V_GAP = 64.0       # vertikaler Abstand zwischen Generationen (Rand zu Rand)
+H_GAP = 32.0             # horizontaler Abstand zwischen Zweigen/Geschwistern
+COUPLE_GAP = 58.0        # großzügiger Abstand zwischen Partner-Boxen (für volle Daten)
+V_GAP = 64.0             # vertikaler Abstand zwischen Generationen (Rand zu Rand)
 MARGIN = 24.0
+
+HORIZ_COUPLE_GAP = 36.0  # vertikaler Abstand zwischen Partner-Boxen im Horizontal-Layout
+HORIZ_GEN_GAP = 84.0     # horizontaler Abstand zwischen Generationen im Horizontal-Layout
+HORIZ_V_GAP = 28.0       # vertikaler Abstand zwischen Geschwister-Zweigen im Horizontal-Layout
+
+RADIAL_RING_STEP = 236.0 # Mindest-Radiuszuwachs pro Ring (garantiert überlappungsfrei)
+RADIAL_MIN_CHORD = 244.0 # Mindest-Sehnenabstand zwischen Nachbarboxen auf einem Ring
 
 _CHILD_RELATION_LABELS = {
     "adopted": "adopt.",
@@ -31,6 +40,7 @@ class Node:
     y: float
     person_id: str
     partner_id: str | None = None  # optionales Metadatum (Partner hat eigenen Node)
+    page_ref: str = ""             # z. B. "→ S. 2" im Mehrseiten-Buchmodus
 
 
 @dataclass
@@ -40,7 +50,7 @@ class Edge:
     x2: float
     y2: float
     kind: str = "line"       # "line" | "couple" | "child" | "twin"
-    label: str = ""          # z. B. Hochzeitsjahr ("oo 1974"), "adopt." oder "Zwillinge"
+    label: str = ""          # z. B. Hochzeitsdatum ("oo 12.06.1974"), "adopt." oder "Zwillinge"
     style: str = "solid"     # "solid" | "dashed" | "dotted" | "double"
     relation_type: str = ""  # "married"|"unmarried"|"partnership"|"divorced"|"separated"|"widowed"|"adopted"|"foster"|"step"|"twin"|""
 
@@ -61,6 +71,16 @@ def _extract_year(date_text: str) -> str:
         if len(token) == 4 and token.isdigit():
             return token
     return date_text.strip()
+
+
+def _format_family_date(date_text: str) -> str:
+    """Gibt das vollständige lesbare Datum zurück (z. B. '12.06.1974' oder '1974')."""
+    text = (date_text or "").strip()
+    if not text:
+        return ""
+    if len(text) <= 14:
+        return text
+    return _extract_year(text)
 
 
 def _family_relation_type(fam: Family) -> str:
@@ -84,27 +104,27 @@ def _relation_edge_style(rel: str) -> str:
 def _family_label(fam: Family) -> str:
     rel = _family_relation_type(fam)
     if rel == "divorced":
-        yr = _extract_year(fam.divorce_date) if fam.divorce_date else ""
-        return f"o|o {yr}" if yr else "o|o"
+        dt = _format_family_date(fam.divorce_date)
+        return f"o|o {dt}" if dt else "o|o"
     if rel == "separated":
-        yr = _extract_year(fam.divorce_date) if fam.divorce_date else ""
-        return f"o/o {yr}" if yr else "o/o"
+        dt = _format_family_date(fam.divorce_date)
+        return f"o/o {dt}" if dt else "o/o"
     if rel == "unmarried":
-        yr = _extract_year(fam.marriage_date) if fam.marriage_date else ""
-        return f"♥ {yr}" if yr else "♥"
+        dt = _format_family_date(fam.marriage_date)
+        return f"♥ {dt}" if dt else "♥"
     if rel == "partnership":
-        yr = _extract_year(fam.marriage_date) if fam.marriage_date else ""
-        return f"∞ {yr}" if yr else "∞"
+        dt = _format_family_date(fam.marriage_date)
+        return f"∞ {dt}" if dt else "∞"
     if rel == "widowed":
-        yr = _extract_year(fam.marriage_date) if fam.marriage_date else ""
-        return f"† {yr}" if yr else "†"
+        dt = _format_family_date(fam.marriage_date)
+        return f"† {dt}" if dt else "†"
     # married (Standard)
     if fam.marriage_date:
-        yr = _extract_year(fam.marriage_date)
-        return f"oo {yr}" if yr else "oo"
+        dt = _format_family_date(fam.marriage_date)
+        return f"oo {dt}" if dt else "oo"
     if fam.divorce_date:
-        yr = _extract_year(fam.divorce_date)
-        return f"o|o {yr}" if yr else "o|o"
+        dt = _format_family_date(fam.divorce_date)
+        return f"o|o {dt}" if dt else "o|o"
     return ""
 
 
@@ -218,15 +238,80 @@ def _add_orthogonal_children_edges(
             )
 
 
-def _layout_descendants_core(
+@dataclass
+class _Unit:
+    primary: str
+    partners: list[tuple[str, Family]]
+    children_by_fam: list[tuple[int, Family, list["_Unit"]]]
+    width: float = BOX_W
+    height: float = BOX_H
+
+
+def _reorder_for_twins(
+    c_units: list[_Unit], fam: Family
+) -> tuple[list[_Unit], list[list[int]]]:
+    """Sortiert Kinder so um, dass Zwillinge/Mehrlinge nebeneinander liegen."""
+    raw_groups = getattr(fam, "twin_groups", None) or []
+    if not raw_groups or len(c_units) < 2:
+        return c_units, []
+
+    unit_by_id = {cu.primary: cu for cu in c_units}
+    order_pos = {cu.primary: i for i, cu in enumerate(c_units)}
+    pid_to_group: dict[str, list[str]] = {}
+    assigned: set[str] = set()
+    for raw in raw_groups:
+        if not raw:
+            continue
+        members = [
+            pid for pid in raw
+            if pid in unit_by_id and pid not in assigned
+        ]
+        # Duplikate innerhalb derselben Gruppe entfernen, Reihenfolge aus c_units erhalten
+        seen_in_grp: set[str] = set()
+        unique_members: list[str] = []
+        for pid in members:
+            if pid not in seen_in_grp:
+                seen_in_grp.add(pid)
+                unique_members.append(pid)
+        unique_members.sort(key=lambda pid: order_pos[pid])
+        if len(unique_members) >= 2:
+            for pid in unique_members:
+                pid_to_group[pid] = unique_members
+                assigned.add(pid)
+
+    if not pid_to_group:
+        return c_units, []
+
+    reordered: list[_Unit] = []
+    emitted: set[str] = set()
+    twin_index_groups: list[list[int]] = []
+    for cu in c_units:
+        if cu.primary in emitted:
+            continue
+        grp = pid_to_group.get(cu.primary)
+        if grp:
+            indices: list[int] = []
+            for pid in grp:
+                if pid not in emitted:
+                    indices.append(len(reordered))
+                    reordered.append(unit_by_id[pid])
+                    emitted.add(pid)
+            if len(indices) >= 2:
+                twin_index_groups.append(indices)
+        else:
+            reordered.append(cu)
+            emitted.add(cu.primary)
+    return reordered, twin_index_groups
+
+
+def _build_descendant_units(
     tree: FamilyTree,
     root_ids: list[str] | None = None,
     include_unclaimed: bool = True,
-) -> Layout:
-    """Kern-Implementierung des Nachfahren-Layouts."""
-    layout = Layout()
+) -> list[_Unit]:
+    """Baut die hierarchische Einheiten-Struktur für Nachfahren-Layouts auf."""
     if not tree.persons:
-        return layout
+        return []
 
     effective_roots = [r for r in (root_ids or []) if r in tree.persons]
     if not effective_roots:
@@ -234,69 +319,6 @@ def _layout_descendants_core(
 
     # Jede Person darf nur einmal als Haupt-Knoten im Baum platziert werden
     claimed: set[str] = set()
-
-    @dataclass
-    class _Unit:
-        primary: str
-        partners: list[tuple[str, Family]]
-        children_by_fam: list[tuple[int, Family, list["_Unit"]]]
-        width: float = BOX_W
-
-    def _reorder_for_twins(
-        c_units: list[_Unit], fam: Family
-    ) -> tuple[list[_Unit], list[list[int]]]:
-        """Sortiert Kinder so um, dass Zwillinge/Mehrlinge nebeneinander liegen."""
-        raw_groups = getattr(fam, "twin_groups", None) or []
-        if not raw_groups or len(c_units) < 2:
-            return c_units, []
-
-        unit_by_id = {cu.primary: cu for cu in c_units}
-        order_pos = {cu.primary: i for i, cu in enumerate(c_units)}
-        pid_to_group: dict[str, list[str]] = {}
-        assigned: set[str] = set()
-        for raw in raw_groups:
-            if not raw:
-                continue
-            members = [
-                pid for pid in raw
-                if pid in unit_by_id and pid not in assigned
-            ]
-            # Duplikate innerhalb derselben Gruppe entfernen, Reihenfolge aus c_units erhalten
-            seen_in_grp: set[str] = set()
-            unique_members: list[str] = []
-            for pid in members:
-                if pid not in seen_in_grp:
-                    seen_in_grp.add(pid)
-                    unique_members.append(pid)
-            unique_members.sort(key=lambda pid: order_pos[pid])
-            if len(unique_members) >= 2:
-                for pid in unique_members:
-                    pid_to_group[pid] = unique_members
-                    assigned.add(pid)
-
-        if not pid_to_group:
-            return c_units, []
-
-        reordered: list[_Unit] = []
-        emitted: set[str] = set()
-        twin_index_groups: list[list[int]] = []
-        for cu in c_units:
-            if cu.primary in emitted:
-                continue
-            grp = pid_to_group.get(cu.primary)
-            if grp:
-                indices: list[int] = []
-                for pid in grp:
-                    if pid not in emitted:
-                        indices.append(len(reordered))
-                        reordered.append(unit_by_id[pid])
-                        emitted.add(pid)
-                if len(indices) >= 2:
-                    twin_index_groups.append(indices)
-            else:
-                reordered.append(cu)
-                emitted.add(cu.primary)
-        return reordered, twin_index_groups
 
     def build_unit(pid: str) -> _Unit | None:
         if pid in claimed or pid not in tree.persons:
@@ -332,7 +354,7 @@ def _layout_descendants_core(
                 children_by_fam.append((fam_partner_idx.get(fam.id, -1), fam, c_units))
 
         # Bei >= 2 Partnern: Kinder nach visueller Partner-Reihenfolge ordnen
-        # (partner_0 links, Einzelkinder mittig, partner_1 rechts, partner_2+ weiter rechts)
+        # (partner_0 links/oben, Einzelkinder mittig, partner_1 rechts/unten, partner_2+ weiter außen)
         if len(partners) >= 2 and len(children_by_fam) > 1:
             def _fam_sort_key(item: tuple[int, Family, list[_Unit]]) -> int:
                 p_idx = item[0]
@@ -347,12 +369,16 @@ def _layout_descendants_core(
         unit = _Unit(primary=pid, partners=partners, children_by_fam=children_by_fam)
         num_boxes = 1 + len(partners)
         own_w = num_boxes * BOX_W + max(0, num_boxes - 1) * COUPLE_GAP
+        own_h = num_boxes * BOX_H + max(0, num_boxes - 1) * HORIZ_COUPLE_GAP
         all_children = [cu for _, _, c_list in children_by_fam for cu in c_list]
         if all_children:
             children_w = sum(cu.width for cu in all_children) + H_GAP * (len(all_children) - 1)
+            children_h = sum(cu.height for cu in all_children) + HORIZ_V_GAP * (len(all_children) - 1)
             unit.width = max(own_w, children_w)
+            unit.height = max(own_h, children_h)
         else:
             unit.width = own_w
+            unit.height = own_h
         return unit
 
     root_units: list[_Unit] = []
@@ -368,6 +394,20 @@ def _layout_descendants_core(
                 u = build_unit(pid)
                 if u is not None:
                     root_units.append(u)
+
+    return root_units
+
+
+def _layout_descendants_core(
+    tree: FamilyTree,
+    root_ids: list[str] | None = None,
+    include_unclaimed: bool = True,
+) -> Layout:
+    """Kern-Implementierung des Nachfahren-Layouts."""
+    layout = Layout()
+    root_units = _build_descendant_units(tree, root_ids, include_unclaimed=include_unclaimed)
+    if not root_units:
+        return layout
 
     def place_unit(unit: _Unit, left_x: float, y: float) -> float:
         """Platziert Einheit in [left_x, left_x + unit.width] und liefert primary_x."""
@@ -734,6 +774,727 @@ def layout_hourglass(
     return combined
 
 
+def layout_tree_up(tree: FamilyTree, root_ids: list[str] | None = None) -> Layout:
+    """Lebensbaum-Layout: älteste Vorfahren unten (Wurzeln), Nachfahren wachsen nach oben."""
+    layout = _layout_descendants_core(tree, root_ids, include_unclaimed=True)
+    if not layout.nodes:
+        return layout
+
+    max_y = max(n.y for n in layout.nodes) + BOX_H / 2
+    if layout.edges:
+        max_y = max(max_y, max(max(e.y1, e.y2) for e in layout.edges))
+
+    for n in layout.nodes:
+        n.y = max_y - n.y
+    for e in layout.edges:
+        e.y1 = max_y - e.y1
+        e.y2 = max_y - e.y2
+
+    _finalize_bounds(layout)
+    return layout
+
+
+def _add_horizontal_children_edges(
+    layout: Layout,
+    parent_x: float,
+    parent_y: float,
+    child_centers: list[tuple[float, float]],
+    child_relations: list[str] | None = None,
+    twin_index_groups: list[list[int]] | None = None,
+    mid_x_override: float | None = None,
+) -> None:
+    """Verbindet Elternpunkt links mit Kindern rechts über eine senkrechte Verteilerlinie.
+
+    Zwillings-/Mehrlingsgruppen werden über einen gemeinsamen Verzweigungspunkt
+    mit vertikalem Chevron ⟨ (kind='twin') angebunden.
+    """
+    if not child_centers:
+        return
+    child_left_x = child_centers[0][0] - BOX_W / 2
+    mid_x = (
+        mid_x_override
+        if mid_x_override is not None
+        else parent_x + (child_left_x - parent_x) * 0.5
+    )
+    # Waagerecht von Eltern bis zur senkrechten Verteilerlinie
+    layout.edges.append(Edge(parent_x, parent_y, mid_x, parent_y, kind="child"))
+
+    valid_twin_groups: list[list[int]] = []
+    twin_members: set[int] = set()
+    if twin_index_groups:
+        n_children = len(child_centers)
+        for grp in twin_index_groups:
+            cleaned: list[int] = []
+            for idx in grp:
+                if 0 <= idx < n_children and idx not in twin_members and idx not in cleaned:
+                    cleaned.append(idx)
+            if len(cleaned) >= 2:
+                valid_twin_groups.append(cleaned)
+                twin_members.update(cleaned)
+
+    bus_ys: list[float] = [
+        cy for idx, (_, cy) in enumerate(child_centers) if idx not in twin_members
+    ]
+    twin_mids: list[float] = []
+    for grp in valid_twin_groups:
+        t_mid = sum(child_centers[i][1] for i in grp) / len(grp)
+        twin_mids.append(t_mid)
+        bus_ys.append(t_mid)
+
+    top_y = min(min(bus_ys), parent_y)
+    bottom_y = max(max(bus_ys), parent_y)
+    if bottom_y - top_y > 0.5:
+        layout.edges.append(Edge(mid_x, top_y, mid_x, bottom_y, kind="child"))
+
+    # Normale Einzelkinder (waagerechte Verbindung)
+    for idx, (cx, cy) in enumerate(child_centers):
+        if idx in twin_members:
+            continue
+        crel = (
+            child_relations[idx]
+            if (child_relations and idx < len(child_relations))
+            else "biological"
+        )
+        if crel and crel != "biological":
+            layout.edges.append(
+                Edge(
+                    mid_x,
+                    cy,
+                    cx - BOX_W / 2,
+                    cy,
+                    kind="child",
+                    label=_CHILD_RELATION_LABELS.get(crel, crel),
+                    style="dashed",
+                    relation_type=crel,
+                )
+            )
+        else:
+            layout.edges.append(Edge(mid_x, cy, cx - BOX_W / 2, cy, kind="child"))
+
+    # Zwillings- / Mehrlingsgruppen (vertikales Chevron ⟨ ab (mid_x, twin_mid_y))
+    for grp, twin_mid_y in zip(valid_twin_groups, twin_mids):
+        t_label = _twin_group_label(len(grp))
+        for pos, idx in enumerate(grp):
+            cx, cy = child_centers[idx]
+            crel = (
+                child_relations[idx]
+                if (child_relations and idx < len(child_relations))
+                else "biological"
+            )
+            is_non_bio = bool(crel and crel != "biological")
+            layout.edges.append(
+                Edge(
+                    mid_x,
+                    twin_mid_y,
+                    cx - BOX_W / 2,
+                    cy,
+                    kind="twin",
+                    label=t_label if pos == 0 else "",
+                    style="dashed" if is_non_bio else "solid",
+                    relation_type=crel if is_non_bio else "twin",
+                )
+            )
+
+
+def layout_horizontal(tree: FamilyTree, root_ids: list[str] | None = None) -> Layout:
+    """Horizontales Links-nach-Rechts-Layout: Generationen fließen von links nach rechts.
+
+    Ideal für große Familien im Hochformat (z. B. A4-Portrait): Paare stehen
+    untereinander, Geschwister/Zweige stapeln sich vertikal, Kinder verzweigen nach rechts.
+    """
+    layout = Layout()
+    root_units = _build_descendant_units(tree, root_ids, include_unclaimed=True)
+    if not root_units:
+        return layout
+
+    def place_unit_horiz(unit: _Unit, x: float, top_y: float) -> float:
+        """Platziert Einheit in [top_y, top_y + unit.height] bei Spalte x, liefert primary_y."""
+        center_y = top_y + unit.height / 2
+        n_partners = len(unit.partners)
+        num_boxes = 1 + n_partners
+        own_h = num_boxes * BOX_H + max(0, num_boxes - 1) * HORIZ_COUPLE_GAP
+        first_cy = center_y - own_h / 2 + BOX_H / 2
+
+        all_children = [cu for _, _, c_list in unit.children_by_fam for cu in c_list]
+        children_h = (
+            sum(cu.height for cu in all_children) + HORIZ_V_GAP * (len(all_children) - 1)
+            if all_children
+            else 0.0
+        )
+        children_top_y = center_y - children_h / 2
+
+        if n_partners >= 2 and all_children:
+            top_group_children = [
+                cu for p_idx, _, c_list in unit.children_by_fam if p_idx == 0 for cu in c_list
+            ]
+            bottom_group_children = [
+                cu for p_idx, _, c_list in unit.children_by_fam if p_idx != 0 for cu in c_list
+            ]
+            if top_group_children and bottom_group_children:
+                top_block_h = sum(cu.height for cu in top_group_children) + HORIZ_V_GAP * (
+                    len(top_group_children) - 1
+                )
+                split_y = children_top_y + top_block_h + HORIZ_V_GAP / 2
+                ideal_first_cy = split_y - (BOX_H + HORIZ_COUPLE_GAP)
+                min_first_cy = top_y + BOX_H / 2
+                max_first_cy = top_y + unit.height - own_h + BOX_H / 2
+                first_cy = max(min_first_cy, min(max_first_cy, ideal_first_cy))
+
+        partner_ys: dict[int, float] = {}
+        if n_partners == 0:
+            primary_y = first_cy
+            layout.nodes.append(Node(x=x, y=primary_y, person_id=unit.primary))
+        elif n_partners == 1:
+            primary_y = first_cy
+            p0_y = first_cy + (BOX_H + HORIZ_COUPLE_GAP)
+            partner_ys[0] = p0_y
+            layout.nodes.append(Node(x=x, y=primary_y, person_id=unit.primary))
+            partner_id, fam = unit.partners[0]
+            layout.nodes.append(Node(x=x, y=p0_y, person_id=partner_id))
+            rel = _family_relation_type(fam)
+            layout.edges.append(
+                Edge(
+                    x,
+                    primary_y + BOX_H / 2,
+                    x,
+                    p0_y - BOX_H / 2,
+                    kind="couple",
+                    label=_family_label(fam),
+                    style=_relation_edge_style(rel),
+                    relation_type=rel,
+                )
+            )
+        else:
+            # >= 2 Partner: [partner_0, primary, partner_1, partner_2, ...] vertikal gestapelt
+            p0_y = first_cy
+            primary_y = first_cy + (BOX_H + HORIZ_COUPLE_GAP)
+            partner_ys[0] = p0_y
+
+            p0_id, fam0 = unit.partners[0]
+            layout.nodes.append(Node(x=x, y=p0_y, person_id=p0_id))
+            layout.nodes.append(Node(x=x, y=primary_y, person_id=unit.primary))
+
+            rel0 = _family_relation_type(fam0)
+            layout.edges.append(
+                Edge(
+                    x,
+                    p0_y + BOX_H / 2,
+                    x,
+                    primary_y - BOX_H / 2,
+                    kind="couple",
+                    label=_family_label(fam0),
+                    style=_relation_edge_style(rel0),
+                    relation_type=rel0,
+                )
+            )
+
+            for idx in range(1, n_partners):
+                partner_id, fam = unit.partners[idx]
+                py = first_cy + (idx + 1) * (BOX_H + HORIZ_COUPLE_GAP)
+                partner_ys[idx] = py
+                layout.nodes.append(Node(x=x, y=py, person_id=partner_id))
+                rel = _family_relation_type(fam)
+                style = _relation_edge_style(rel)
+                lbl = _family_label(fam)
+                if idx == 1:
+                    layout.edges.append(
+                        Edge(
+                            x,
+                            primary_y + BOX_H / 2,
+                            x,
+                            py - BOX_H / 2,
+                            kind="couple",
+                            label=lbl,
+                            style=style,
+                            relation_type=rel,
+                        )
+                    )
+                else:
+                    # 3.+ Partner: orthogonale Seitenbrücke links an den Boxen vorbei
+                    bridge_x = x - BOX_W / 2 - 14.0 - (idx - 2) * 14.0
+                    start_y = min(
+                        primary_y + (idx - 2) * 10.0,
+                        primary_y + BOX_H / 2 - 10.0,
+                    )
+                    layout.edges.append(
+                        Edge(
+                            x - BOX_W / 2,
+                            start_y,
+                            bridge_x,
+                            start_y,
+                            kind="couple",
+                            style=style,
+                            relation_type=rel,
+                        )
+                    )
+                    layout.edges.append(
+                        Edge(
+                            bridge_x,
+                            start_y,
+                            bridge_x,
+                            py,
+                            kind="couple",
+                            label=lbl,
+                            style=style,
+                            relation_type=rel,
+                        )
+                    )
+                    layout.edges.append(
+                        Edge(
+                            bridge_x,
+                            py,
+                            x - BOX_W / 2,
+                            py,
+                            kind="couple",
+                            style=style,
+                            relation_type=rel,
+                        )
+                    )
+
+        if all_children:
+            cy = children_top_y
+            child_x = x + BOX_W + HORIZ_GEN_GAP
+            n_fams = len(unit.children_by_fam)
+            gap_left = x + BOX_W / 2
+            for fam_pos, (p_idx, fam, c_list) in enumerate(unit.children_by_fam):
+                ordered_c_list, twin_index_groups = _reorder_for_twins(c_list, fam)
+                child_centers: list[tuple[float, float]] = []
+                fam_crels = getattr(fam, "child_relations", {}) or {}
+                c_rels: list[str] = []
+                for cu in ordered_c_list:
+                    child_cy = place_unit_horiz(cu, child_x, cy)
+                    child_centers.append((child_x, child_cy))
+                    c_rels.append(fam_crels.get(cu.primary, "biological"))
+                    cy += cu.height + HORIZ_V_GAP
+
+                if p_idx in partner_ys:
+                    if n_partners == 1:
+                        anchor_y = (primary_y + partner_ys[0]) / 2
+                        anchor_x = x
+                    elif p_idx == 0:
+                        anchor_y = (partner_ys[0] + primary_y) / 2
+                        anchor_x = x
+                    elif p_idx == 1:
+                        anchor_y = (primary_y + partner_ys[1]) / 2
+                        anchor_x = x
+                    else:
+                        anchor_y = partner_ys[p_idx]
+                        anchor_x = x + BOX_W / 2
+                else:
+                    anchor_y = primary_y
+                    anchor_x = x + BOX_W / 2
+
+                mid_x_override: float | None = None
+                if n_fams > 1:
+                    mid_x_override = gap_left + 16.0 + (28.0 * fam_pos / (n_fams - 1))
+                else:
+                    mid_x_override = gap_left + HORIZ_GEN_GAP * 0.5
+
+                _add_horizontal_children_edges(
+                    layout,
+                    anchor_x,
+                    anchor_y,
+                    child_centers,
+                    c_rels,
+                    twin_index_groups=twin_index_groups,
+                    mid_x_override=mid_x_override,
+                )
+
+        return primary_y
+
+    cur_y = MARGIN
+    start_x = MARGIN + BOX_W / 2
+    for u in root_units:
+        place_unit_horiz(u, start_x, cur_y)
+        cur_y += u.height + HORIZ_V_GAP * 1.5
+
+    _finalize_bounds(layout)
+    return layout
+
+
+def _box_border_point(cx: float, cy: float, tx: float, ty: float) -> tuple[float, float]:
+    """Berechnet den Schnittpunkt des Strahls (cx, cy) -> (tx, ty) mit dem Box-Rand."""
+    dx = tx - cx
+    dy = ty - cy
+    if abs(dx) < 1e-6 and abs(dy) < 1e-6:
+        return cx, cy
+    hw = BOX_W / 2
+    hh = BOX_H / 2
+    scale_x = hw / abs(dx) if abs(dx) > 1e-6 else float("inf")
+    scale_y = hh / abs(dy) if abs(dy) > 1e-6 else float("inf")
+    t = min(scale_x, scale_y, 1.0)
+    return cx + dx * t, cy + dy * t
+
+
+def _layout_radial_cluster(root_unit: _Unit) -> Layout:
+    """Erzeugt ein kreisförmiges/fächerförmiges Radial-Layout für eine Wurzel-Einheit."""
+    layout = Layout()
+
+    # 1) Gewichte (Blatt-/Box-Bedarf) pro Teilbaum bestimmen
+    weights: dict[int, int] = {}
+
+    def compute_weight(u: _Unit) -> int:
+        k = 1 + len(u.partners)
+        all_c = [cu for _, _, c_list in u.children_by_fam for cu in c_list]
+        if not all_c:
+            w = k
+        else:
+            w = max(k, sum(compute_weight(cu) for cu in all_c))
+        weights[id(u)] = w
+        return w
+
+    compute_weight(root_unit)
+
+    # 2) Tiefen- und Winkel-Sektoren (Wedges) zuweisen
+    # depth 0 = Wurzel im Zentrum; depth >= 1 = konzentrische Ringe
+    unit_info: dict[int, tuple[int, float, float, _Unit]] = {}
+    depth_units: dict[int, list[_Unit]] = {}
+
+    def assign_wedges(u: _Unit, depth: int, a_start: float, a_end: float) -> None:
+        unit_info[id(u)] = (depth, a_start, a_end, u)
+        depth_units.setdefault(depth, []).append(u)
+        # Kinder nach Familien + Zwillings-Reihenfolge einsammeln
+        ordered_children: list[_Unit] = []
+        for _, fam, c_list in u.children_by_fam:
+            ordered_c, _ = _reorder_for_twins(c_list, fam)
+            ordered_children.extend(ordered_c)
+        if not ordered_children:
+            return
+        total_cw = sum(weights[id(c)] for c in ordered_children)
+        cur_a = a_start
+        span = a_end - a_start
+        for c in ordered_children:
+            c_span = span * (weights[id(c)] / total_cw)
+            assign_wedges(c, depth + 1, cur_a, cur_a + c_span)
+            cur_a += c_span
+
+    # Startwinkel -pi/2 (oben), voller Kreis 2*pi
+    assign_wedges(root_unit, 0, -math.pi / 2, 3 * math.pi / 2)
+
+    # 3) Wurzel-Einheit (depth 0) horizontal um (0, 0) platzieren
+    positions: dict[str, tuple[float, float]] = {}
+    unit_partner_pos: dict[int, dict[int, tuple[float, float]]] = {}
+
+    n_root_p = len(root_unit.partners)
+    n_root_boxes = 1 + n_root_p
+    root_own_w = n_root_boxes * BOX_W + max(0, n_root_boxes - 1) * COUPLE_GAP
+    root_first_cx = -root_own_w / 2 + BOX_W / 2
+    root_p_pos: dict[int, tuple[float, float]] = {}
+
+    if n_root_p == 0:
+        positions[root_unit.primary] = (0.0, 0.0)
+        layout.nodes.append(Node(x=0.0, y=0.0, person_id=root_unit.primary))
+    elif n_root_p == 1:
+        px0 = root_first_cx
+        px1 = root_first_cx + (BOX_W + COUPLE_GAP)
+        positions[root_unit.primary] = (px0, 0.0)
+        p0_id, fam0 = root_unit.partners[0]
+        positions[p0_id] = (px1, 0.0)
+        root_p_pos[0] = (px1, 0.0)
+        layout.nodes.append(Node(x=px0, y=0.0, person_id=root_unit.primary))
+        layout.nodes.append(Node(x=px1, y=0.0, person_id=p0_id))
+        rel0 = _family_relation_type(fam0)
+        layout.edges.append(
+            Edge(
+                px0 + BOX_W / 2,
+                0.0,
+                px1 - BOX_W / 2,
+                0.0,
+                kind="couple",
+                label=_family_label(fam0),
+                style=_relation_edge_style(rel0),
+                relation_type=rel0,
+            )
+        )
+    else:
+        p0_x = root_first_cx
+        prim_x = root_first_cx + (BOX_W + COUPLE_GAP)
+        p0_id, fam0 = root_unit.partners[0]
+        positions[p0_id] = (p0_x, 0.0)
+        positions[root_unit.primary] = (prim_x, 0.0)
+        root_p_pos[0] = (p0_x, 0.0)
+        layout.nodes.append(Node(x=p0_x, y=0.0, person_id=p0_id))
+        layout.nodes.append(Node(x=prim_x, y=0.0, person_id=root_unit.primary))
+        rel0 = _family_relation_type(fam0)
+        layout.edges.append(
+            Edge(
+                p0_x + BOX_W / 2,
+                0.0,
+                prim_x - BOX_W / 2,
+                0.0,
+                kind="couple",
+                label=_family_label(fam0),
+                style=_relation_edge_style(rel0),
+                relation_type=rel0,
+            )
+        )
+        for idx in range(1, n_root_p):
+            pid_p, fam = root_unit.partners[idx]
+            px = root_first_cx + (idx + 1) * (BOX_W + COUPLE_GAP)
+            positions[pid_p] = (px, 0.0)
+            root_p_pos[idx] = (px, 0.0)
+            layout.nodes.append(Node(x=px, y=0.0, person_id=pid_p))
+            rel = _family_relation_type(fam)
+            style = _relation_edge_style(rel)
+            lbl = _family_label(fam)
+            if idx == 1:
+                layout.edges.append(
+                    Edge(
+                        prim_x + BOX_W / 2,
+                        0.0,
+                        px - BOX_W / 2,
+                        0.0,
+                        kind="couple",
+                        label=lbl,
+                        style=style,
+                        relation_type=rel,
+                    )
+                )
+            else:
+                bx1, by1 = _box_border_point(prim_x, 0.0, px, -BOX_H / 2 - 14.0)
+                bx2, by2 = _box_border_point(px, 0.0, prim_x, -BOX_H / 2 - 14.0)
+                layout.edges.append(
+                    Edge(bx1, by1, bx2, by2, kind="couple", label=lbl, style=style, relation_type=rel)
+                )
+    unit_partner_pos[id(root_unit)] = root_p_pos
+
+    # Maximaler Abstand der Wurzel-Box-Mittelpunkte vom Zentrum (0, 0)
+    root_max_r = max((math.hypot(x, y) for x, y in positions.values()), default=0.0)
+
+    # 4) Konzentrische Ringe (depth >= 1) berechnen — garantiert überlappungsfrei
+    max_depth = max(depth_units.keys(), default=0)
+    ring_radii: dict[int, float] = {0: root_max_r}
+
+    for depth in range(1, max_depth + 1):
+        units_at_d = depth_units.get(depth, [])
+        if not units_at_d:
+            continue
+        total_boxes = sum(1 + len(u.partners) for u in units_at_d)
+        r_est = max(
+            ring_radii[depth - 1] + RADIAL_RING_STEP,
+            (total_boxes * RADIAL_MIN_CHORD) / (2.0 * math.pi),
+        )
+
+        # Winkel für alle Boxen dieses Rings innerhalb ihres jeweiligen Wedges berechnen
+        ring_box_angles: list[tuple[float, str]] = []
+        unit_box_order: dict[int, list[tuple[float, str, int | None, Family | None]]] = {}
+        desired_step = (
+            2.0 * math.asin(min(0.95, RADIAL_MIN_CHORD / (2.0 * r_est)))
+            if r_est > 1.0
+            else 0.5
+        )
+
+        for u in units_at_d:
+            _, a_start, a_end, _ = unit_info[id(u)]
+            span = a_end - a_start
+            a_mid = (a_start + a_end) / 2.0
+            k = 1 + len(u.partners)
+            if k == 1:
+                ordered_slots: list[tuple[str, int | None, Family | None]] = [
+                    (u.primary, None, None)
+                ]
+            elif k == 2:
+                p0_id, fam0 = u.partners[0]
+                ordered_slots = [(u.primary, None, None), (p0_id, 0, fam0)]
+            else:
+                p0_id, fam0 = u.partners[0]
+                ordered_slots = [(p0_id, 0, fam0), (u.primary, None, None)]
+                for idx in range(1, len(u.partners)):
+                    pid_p, fam = u.partners[idx]
+                    ordered_slots.append((pid_p, idx, fam))
+
+            step = min(span / k, max(span / max(weights[id(u)], 1), desired_step))
+            entries: list[tuple[float, str, int | None, Family | None]] = []
+            for i, (pid_s, p_idx, fam_s) in enumerate(ordered_slots):
+                ang = a_mid + (i - (k - 1) / 2.0) * step
+                entries.append((ang, pid_s, p_idx, fam_s))
+                ring_box_angles.append((ang, pid_s))
+            unit_box_order[id(u)] = entries
+
+        # Minimalen Winkelabstand auf dem gesamten Ring prüfen & Radius ggf. anpassen
+        if len(ring_box_angles) >= 2:
+            sorted_angs = sorted(a % (2.0 * math.pi) for a, _ in ring_box_angles)
+            min_dtheta = min(
+                (
+                    sorted_angs[(i + 1) % len(sorted_angs)] - sorted_angs[i]
+                    + (2.0 * math.pi if i + 1 == len(sorted_angs) else 0.0)
+                )
+                for i in range(len(sorted_angs))
+            )
+            if min_dtheta > 1e-6:
+                sin_half = math.sin(min(min_dtheta, math.pi) / 2.0)
+                if sin_half > 1e-6:
+                    r_needed = RADIAL_MIN_CHORD / (2.0 * sin_half)
+                    r_est = max(r_est, r_needed)
+
+        ring_radii[depth] = r_est
+
+        # Boxen und Paar-Kanten für diesen Ring erzeugen
+        for u in units_at_d:
+            entries = unit_box_order[id(u)]
+            p_pos_map: dict[int, tuple[float, float]] = {}
+            for ang, pid_s, p_idx, _ in entries:
+                nx = r_est * math.cos(ang)
+                ny = r_est * math.sin(ang)
+                positions[pid_s] = (nx, ny)
+                layout.nodes.append(Node(x=nx, y=ny, person_id=pid_s))
+                if p_idx is not None:
+                    p_pos_map[p_idx] = (nx, ny)
+            unit_partner_pos[id(u)] = p_pos_map
+
+            # Paar-Kanten zwischen primary und Partnern
+            prim_x, prim_y = positions[u.primary]
+            for idx, (pid_p, fam) in enumerate(u.partners):
+                px, py = positions[pid_p]
+                rel = _family_relation_type(fam)
+                sx, sy = _box_border_point(prim_x, prim_y, px, py)
+                ex, ey = _box_border_point(px, py, prim_x, prim_y)
+                layout.edges.append(
+                    Edge(
+                        sx,
+                        sy,
+                        ex,
+                        ey,
+                        kind="couple",
+                        label=_family_label(fam),
+                        style=_relation_edge_style(rel),
+                        relation_type=rel,
+                    )
+                )
+
+    # 5) Radiale Eltern -> Kind-Kanten (inkl. Zwillings-Chevrons) erzeugen
+    def emit_child_edges(u: _Unit) -> None:
+        prim_x, prim_y = positions[u.primary]
+        p_pos_map = unit_partner_pos.get(id(u), {})
+        for p_idx, fam, c_list in u.children_by_fam:
+            ordered_c, twin_index_groups = _reorder_for_twins(c_list, fam)
+            fam_crels = getattr(fam, "child_relations", {}) or {}
+            if p_idx in p_pos_map:
+                px, py = p_pos_map[p_idx]
+                anchor_x = (prim_x + px) / 2.0
+                anchor_y = (prim_y + py) / 2.0
+                anchor_is_box = False
+            else:
+                anchor_x, anchor_y = prim_x, prim_y
+                anchor_is_box = True
+
+            twin_members: set[int] = set()
+            valid_twins: list[list[int]] = []
+            for grp in twin_index_groups:
+                cleaned = [i for i in grp if 0 <= i < len(ordered_c) and i not in twin_members]
+                if len(cleaned) >= 2:
+                    valid_twins.append(cleaned)
+                    twin_members.update(cleaned)
+
+            for idx, cu in enumerate(ordered_c):
+                if idx in twin_members:
+                    continue
+                cx, cy = positions[cu.primary]
+                sx, sy = (
+                    _box_border_point(anchor_x, anchor_y, cx, cy)
+                    if anchor_is_box
+                    else (anchor_x, anchor_y)
+                )
+                ex, ey = _box_border_point(cx, cy, sx, sy)
+                crel = fam_crels.get(cu.primary, "biological")
+                if crel and crel != "biological":
+                    layout.edges.append(
+                        Edge(
+                            sx,
+                            sy,
+                            ex,
+                            ey,
+                            kind="child",
+                            label=_CHILD_RELATION_LABELS.get(crel, crel),
+                            style="dashed",
+                            relation_type=crel,
+                        )
+                    )
+                else:
+                    layout.edges.append(Edge(sx, sy, ex, ey, kind="child"))
+
+            for grp in valid_twins:
+                avg_x = sum(positions[ordered_c[i].primary][0] for i in grp) / len(grp)
+                avg_y = sum(positions[ordered_c[i].primary][1] for i in grp) / len(grp)
+                sx, sy = (
+                    _box_border_point(anchor_x, anchor_y, avg_x, avg_y)
+                    if anchor_is_box
+                    else (anchor_x, anchor_y)
+                )
+                apex_x = sx + (avg_x - sx) * 0.55
+                apex_y = sy + (avg_y - sy) * 0.55
+                layout.edges.append(Edge(sx, sy, apex_x, apex_y, kind="child"))
+                t_label = _twin_group_label(len(grp))
+                for pos, idx in enumerate(grp):
+                    cu = ordered_c[idx]
+                    cx, cy = positions[cu.primary]
+                    ex, ey = _box_border_point(cx, cy, apex_x, apex_y)
+                    crel = fam_crels.get(cu.primary, "biological")
+                    is_non_bio = bool(crel and crel != "biological")
+                    layout.edges.append(
+                        Edge(
+                            apex_x,
+                            apex_y,
+                            ex,
+                            ey,
+                            kind="twin",
+                            label=t_label if pos == 0 else "",
+                            style="dashed" if is_non_bio else "solid",
+                            relation_type=crel if is_non_bio else "twin",
+                        )
+                    )
+
+            for cu in ordered_c:
+                emit_child_edges(cu)
+
+    emit_child_edges(root_unit)
+    _finalize_bounds(layout)
+    return layout
+
+
+def layout_radial(tree: FamilyTree, root_ids: list[str] | None = None) -> Layout:
+    """Verspieltes Fächer-/Kreis-Layout: Wurzel im Zentrum, Generationen auf Ringen."""
+    root_units = _build_descendant_units(tree, root_ids, include_unclaimed=True)
+    if not root_units:
+        return Layout()
+
+    if len(root_units) == 1:
+        return _layout_radial_cluster(root_units[0])
+
+    # Mehrere getrennte Wurzel-Cluster sauber nebeneinander anordnen
+    combined = Layout()
+    offset_x = 0.0
+    for ru in root_units:
+        sub = _layout_radial_cluster(ru)
+        for n in sub.nodes:
+            combined.nodes.append(
+                Node(
+                    x=n.x + offset_x,
+                    y=n.y,
+                    person_id=n.person_id,
+                    partner_id=n.partner_id,
+                    page_ref=n.page_ref,
+                )
+            )
+        for e in sub.edges:
+            combined.edges.append(
+                Edge(
+                    x1=e.x1 + offset_x,
+                    y1=e.y1,
+                    x2=e.x2 + offset_x,
+                    y2=e.y2,
+                    kind=e.kind,
+                    label=e.label,
+                    style=e.style,
+                    relation_type=e.relation_type,
+                )
+            )
+        offset_x += sub.width + H_GAP * 2.0
+
+    _finalize_bounds(combined)
+    return combined
+
+
 def _finalize_bounds(layout: Layout) -> None:
     if not layout.nodes:
         layout.width = 0.0
@@ -769,9 +1530,309 @@ def layout_for_view(
     root_ids: list[str],
     view: str,
     focus_id: str | None = None,
+    layout_style: str = "classic",
 ) -> Layout:
     if view == "ancestors" and focus_id and focus_id in tree.persons:
         return layout_ancestors(tree, focus_id)
     if view == "hourglass" and focus_id and focus_id in tree.persons:
         return layout_hourglass(tree, focus_id)
+    style = (layout_style or "classic").strip().lower()
+    if style == "tree_up":
+        return layout_tree_up(tree, root_ids)
+    if style == "horizontal":
+        return layout_horizontal(tree, root_ids)
+    if style == "radial":
+        return layout_radial(tree, root_ids)
     return layout_descendants(tree, root_ids)
+
+
+# --- Ausrichtungs-Empfehlung & Intelligente Mehrseiten-Aufteilung ----
+
+
+def recommend_orientation(layout: Layout) -> str:
+    """Empfiehlt 'landscape' bei breiten Bäumen (> 1,25× Höhe), sonst 'portrait'."""
+    return "landscape" if layout.width > layout.height * 1.25 else "portrait"
+
+
+def _build_subtree_from_ids(
+    tree: FamilyTree,
+    keep_ids: set[str],
+    preferred_roots: list[str] | None = None,
+) -> FamilyTree:
+    """Erstellt einen eigenständigen Teil-Stammbaum aus einer festen Personenmenge."""
+    sub = FamilyTree()
+    sub.persons = {pid: p for pid, p in tree.persons.items() if pid in keep_ids}
+    for fid, fam in tree.families.items():
+        p_ids = [p for p in fam.partner_ids if p in keep_ids]
+        c_ids = [c for c in fam.child_ids if c in keep_ids]
+        if p_ids or c_ids:
+            c_set = set(c_ids)
+            sub_twins = [
+                grp
+                for grp in ([cid for cid in g if cid in c_set] for g in fam.twin_groups)
+                if len(grp) >= 2
+            ]
+            sub.families[fid] = Family(
+                id=fam.id,
+                partner_ids=p_ids,
+                child_ids=c_ids,
+                marriage_date=fam.marriage_date,
+                marriage_place=fam.marriage_place,
+                divorce_date=fam.divorce_date,
+                divorce_place=fam.divorce_place,
+                note=fam.note,
+                events=list(fam.events),
+                relation_type=fam.relation_type,
+                child_relations={
+                    cid: fam.child_relations[cid]
+                    for cid in c_ids
+                    if cid in fam.child_relations
+                },
+                twin_groups=sub_twins,
+            )
+    valid_roots = [r for r in (preferred_roots or []) if r in sub.persons]
+    sub.root_ids = valid_roots if valid_roots else sub.top_roots()
+    return sub
+
+
+def split_tree_into_branches(
+    tree: FamilyTree,
+    root_ids: list[str] | None = None,
+    max_persons_per_page: int = 16,
+) -> list[dict]:
+    """Teilt große Stammbäume sauber in eine Übersicht + lesbare Zweig-Seiten auf.
+
+    Rückgabe: Liste von Seiten-Dicts:
+      {"title": str, "tree": FamilyTree, "root_ids": list[str],
+       "page_refs": dict[str, str], "back_ref": str}
+    """
+    roots = [r for r in (root_ids or []) if r in tree.persons]
+    if not roots:
+        roots = tree.top_roots()
+
+    budget = max(4, int(max_persons_per_page))
+    if not tree.persons or len(tree.persons) <= budget:
+        return [
+            {
+                "title": "Gesamtübersicht",
+                "tree": tree,
+                "root_ids": roots,
+                "page_refs": {},
+                "back_ref": "",
+            }
+        ]
+
+    pages: list[dict] = []
+
+    def _add_split_page(
+        src_tree: FamilyTree,
+        cur_roots: list[str],
+        page_title: str,
+        back_ref: str,
+        depth: int = 0,
+    ) -> None:
+        my_page_no = len(pages) + 1
+        page_refs: dict[str, str] = {}
+        page_entry: dict = {
+            "title": page_title,
+            "tree": src_tree,
+            "root_ids": list(cur_roots),
+            "page_refs": page_refs,
+            "back_ref": back_ref,
+        }
+        pages.append(page_entry)
+
+        # Wurzelgeneration + Partner einsammeln
+        overview_ids: set[str] = set()
+        immediate_children: list[str] = []
+        seen_children: set[str] = set()
+
+        for r in cur_roots:
+            if r not in src_tree.persons:
+                continue
+            overview_ids.add(r)
+            for sp in src_tree.spouses(r):
+                overview_ids.add(sp.id)
+            for fam in src_tree.partner_families(r):
+                for cid in fam.child_ids:
+                    if cid in src_tree.persons and cid not in seen_children and cid not in overview_ids:
+                        seen_children.add(cid)
+                        immediate_children.append(cid)
+
+        # Direkte Kinder + deren Partner gehören immer auf die Übersichtsseite
+        for cid in immediate_children:
+            overview_ids.add(cid)
+            for sp in src_tree.spouses(cid):
+                overview_ids.add(sp.id)
+
+        # Entscheiden, welche Kinder eigene Zweig-Seiten bekommen
+        branch_children: list[str] = []
+        for cid in immediate_children:
+            sub_ids = src_tree.subtree_ids(cid, "descendants")
+            has_grandchildren = bool(src_tree.children(cid))
+            if has_grandchildren and (
+                len(sub_ids) > 2 or len(overview_ids | sub_ids) > budget
+            ):
+                branch_children.append(cid)
+            elif has_grandchildren:
+                # Winziger Teilbaum (<= 2 Personen, passt noch ins Budget): direkt mit aufnehmen
+                overview_ids.update(sub_ids)
+
+        if not branch_children:
+            # Kein Kind hat einen größeren Nachfahren-Teilbaum -> ganze src_tree auf dieser Seite
+            page_entry["tree"] = src_tree
+            page_entry["root_ids"] = list(cur_roots)
+            return
+
+        overview_tree = _build_subtree_from_ids(src_tree, overview_ids, cur_roots)
+        page_entry["tree"] = overview_tree
+        page_entry["root_ids"] = list(overview_tree.root_ids)
+
+        # Zweig-Seiten erzeugen (bei sehr großen Zweigen rekursiv weiter aufteilen)
+        for cid in branch_children:
+            target_page_no = len(pages) + 1
+            page_refs[cid] = f"→ S. {target_page_no}"
+            branch_tree = src_tree.subtree(cid, "descendants")
+            person = src_tree.get_person(cid)
+            branch_title = f"Zweig: {person.full_name()}" if person else f"Zweig {target_page_no}"
+            branch_back = f"← Übersicht S. {my_page_no}"
+
+            if (
+                len(branch_tree.persons) > budget * 1.5
+                and len(branch_tree.persons) < len(src_tree.persons)
+                and depth < 6
+            ):
+                _add_split_page(
+                    branch_tree,
+                    [cid],
+                    branch_title,
+                    branch_back,
+                    depth=depth + 1,
+                )
+            else:
+                pages.append(
+                    {
+                        "title": branch_title,
+                        "tree": branch_tree,
+                        "root_ids": [cid],
+                        "page_refs": {},
+                        "back_ref": branch_back,
+                    }
+                )
+
+    _add_split_page(tree, roots, "Übersicht", "")
+    return pages
+
+
+def split_tree_by_generations(
+    tree: FamilyTree,
+    root_ids: list[str] | None = None,
+    gens_per_page: int = 2,
+) -> list[dict]:
+    """Teilt einen Stammbaum nach Generationstiefe in überlappende Seiten (z. B. Gen 1–2, 2–3, 3–4)."""
+    roots = [r for r in (root_ids or []) if r in tree.persons]
+    if not roots:
+        roots = tree.top_roots()
+
+    span = max(1, int(gens_per_page))
+    if not tree.persons:
+        return [
+            {
+                "title": "Generation 1",
+                "tree": tree,
+                "root_ids": [],
+                "page_refs": {},
+                "back_ref": "",
+            }
+        ]
+
+    # BFS-Generationstiefe bestimmen (Partner teilen dieselbe Generation)
+    gen_of: dict[str, int] = {}
+
+    def _bfs_from(start_ids: list[str]) -> None:
+        q: deque[str] = deque()
+        for sid in start_ids:
+            if sid in tree.persons and sid not in gen_of:
+                gen_of[sid] = 0
+                q.append(sid)
+        while q:
+            pid = q.popleft()
+            g = gen_of[pid]
+            for sp in tree.spouses(pid):
+                if sp.id not in gen_of:
+                    gen_of[sp.id] = g
+                    q.append(sp.id)
+            for child in tree.children(pid):
+                if child.id not in gen_of:
+                    gen_of[child.id] = g + 1
+                    q.append(child.id)
+
+    _bfs_from(roots)
+    # Eventuelle unverbundene Personen ebenfalls erfassen
+    for pid in tree.persons:
+        if pid not in gen_of:
+            _bfs_from([pid])
+
+    max_gen = max(gen_of.values(), default=0)
+    if max_gen + 1 <= span:
+        title = f"Generation 1–{max_gen + 1}" if max_gen > 0 else "Generation 1"
+        return [
+            {
+                "title": title,
+                "tree": tree,
+                "root_ids": roots,
+                "page_refs": {},
+                "back_ref": "",
+            }
+        ]
+
+    # Überlappende Generationen-Spreads erzeugen (Schrittweite = max(1, span - 1))
+    step = max(1, span - 1)
+    ranges: list[tuple[int, int]] = []
+    start = 0
+    while start <= max_gen:
+        end = min(max_gen, start + span - 1)
+        ranges.append((start, end))
+        if end >= max_gen:
+            break
+        start += step
+
+    pages: list[dict] = []
+    for idx, (g_start, g_end) in enumerate(ranges):
+        page_no = idx + 1
+        keep_ids = {pid for pid, g in gen_of.items() if g_start <= g <= g_end}
+        start_gen_ids = [pid for pid in tree.persons if pid in keep_ids and gen_of[pid] == g_start]
+        sub = _build_subtree_from_ids(tree, keep_ids, preferred_roots=None)
+        sub_roots = sub.top_roots()
+        if not sub_roots and start_gen_ids:
+            sub_roots = [start_gen_ids[0]]
+            sub.root_ids = list(sub_roots)
+
+        page_refs: dict[str, str] = {}
+        if idx + 1 < len(ranges):
+            for pid in keep_ids:
+                if gen_of[pid] == g_end and any(
+                    gen_of.get(c.id, -1) > g_end for c in tree.children(pid)
+                ):
+                    page_refs[pid] = f"→ S. {page_no + 1}"
+
+        if idx > 0:
+            prev_s, prev_e = ranges[idx - 1]
+            prev_lbl = f"{prev_s + 1}–{prev_e + 1}" if prev_e > prev_s else f"{prev_s + 1}"
+            back_ref = f"← Gen. {prev_lbl} (S. {page_no - 1})"
+        else:
+            back_ref = ""
+
+        title = f"Generation {g_start + 1}–{g_end + 1}" if g_end > g_start else f"Generation {g_start + 1}"
+        pages.append(
+            {
+                "title": title,
+                "tree": sub,
+                "root_ids": list(sub_roots),
+                "page_refs": page_refs,
+                "back_ref": back_ref,
+            }
+        )
+
+    return pages
+

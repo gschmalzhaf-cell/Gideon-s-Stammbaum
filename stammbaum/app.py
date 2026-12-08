@@ -24,6 +24,7 @@ from .ai_assistant import (
     load_ai_config,
     merge_extracted_into_tree,
     save_ai_config,
+    suggest_ai_design,
     suggest_person_bio,
     test_connection,
 )
@@ -43,12 +44,16 @@ from .model import (
 from .pdfexport import export_svg, export_view
 from .stats import compute_statistics, timeline
 from .themes import (
+    ARTWORK_STYLES,
     DEFAULT_THEME,
+    LAYOUT_STYLES,
+    LAYOUT_STYLES_EN,
     MM_TO_PT,
     PAGE_SIZES,
     RELATION_VISUALS,
     THEMES,
     get_theme,
+    register_custom_theme,
 )
 
 try:
@@ -63,6 +68,7 @@ PHOTO_EXTS_TK = (".png", ".gif", ".ppm", ".pgm")
 PHOTO_EXTS_ALL = (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".ppm", ".pgm")
 
 VIEW_KEYS = ("all", "descendants", "ancestors", "hourglass", "branch")
+LAYOUT_KEYS = ("classic", "tree_up", "horizontal", "radial")
 GENDER_KEYS = ("m", "f", "d")
 UI_FONT = "Segoe UI" if sys.platform == "win32" else "TkDefaultFont"
 
@@ -149,10 +155,16 @@ class StammbaumApp(tk.Tk):
 
         self.view_mode_key = "all"
         self.view_mode_var = tk.StringVar(value=i18n.tr("view_all"))
+        self.layout_style_key = "classic"
+        self.layout_style_var = tk.StringVar(value=self._layout_label("classic"))
         self.theme_name = tk.StringVar(value=DEFAULT_THEME)
         self.bg_color = tk.StringVar(value=get_theme(DEFAULT_THEME)["bg"])
         self.bg_image: str | None = None
         self._bg_photo = None
+        self._active_motto: str = ""
+        self._active_monogram: str = ""
+        self._theme_box: ttk.Combobox | None = None
+        self._layout_box: ttk.Combobox | None = None
 
         self.scale = 1.0
         self._pan_start = [0, 0]
@@ -645,6 +657,7 @@ class StammbaumApp(tk.Tk):
         menubar.add_cascade(label=i18n.tr("tools"), menu=m_tools)
 
         m_ai = tk.Menu(menubar, tearoff=0)
+        m_ai.add_command(label=i18n.tr("ai_design"), command=self.open_ai_design_dialog)
         m_ai.add_command(label=i18n.tr("ai_quick_entry"), command=self.open_ai_quick_entry)
         m_ai.add_command(label=i18n.tr("ai_bio"), command=self.generate_ai_bio_for_selected)
         m_ai.add_command(label=i18n.tr("ai_chronicle"), command=self.open_chronicle_export_dialog)
@@ -664,6 +677,7 @@ class StammbaumApp(tk.Tk):
         self.apply_editor_safely()
         i18n.set_language(lang)
         self.view_mode_var.set(self._view_label(self.view_mode_key))
+        self.layout_style_var.set(self._layout_label(self.layout_style_key))
         self._build_menu()
         self._build_ui()
         self._apply_ui_theme(get_theme(self.theme_name.get()))
@@ -679,6 +693,27 @@ class StammbaumApp(tk.Tk):
             if self._view_label(k) == label or k == label:
                 return k
         return "all"
+
+    def _layout_label(self, key: str) -> str:
+        table = LAYOUT_STYLES_EN if i18n.get_language() == "en" else LAYOUT_STYLES
+        return table.get(key, LAYOUT_STYLES.get(key, key))
+
+    def _layout_key_from_label(self, label: str) -> str:
+        for k in LAYOUT_KEYS:
+            if label in (k, LAYOUT_STYLES.get(k), LAYOUT_STYLES_EN.get(k)):
+                return k
+        return "classic"
+
+    def _artwork_label(self, key: str) -> str:
+        return i18n.tr(f"art_{key}")
+
+    def _artwork_key_from_label(self, label: str) -> str | None:
+        if label == i18n.tr("theme_default"):
+            return None
+        for k in ARTWORK_STYLES:
+            if label in (k, self._artwork_label(k)):
+                return k
+        return None
 
     def _gender_label(self, key: str) -> str:
         return i18n.tr(f"gender_{key}")
@@ -769,6 +804,7 @@ class StammbaumApp(tk.Tk):
 
         ai_mb = ttk.Menubutton(tb1, text=i18n.tr("ai_btn"))
         ai_tb_menu = tk.Menu(ai_mb, tearoff=0)
+        ai_tb_menu.add_command(label=i18n.tr("ai_design"), command=self.open_ai_design_dialog)
         ai_tb_menu.add_command(label=i18n.tr("ai_quick_entry"), command=self.open_ai_quick_entry)
         ai_tb_menu.add_command(label=i18n.tr("ai_bio"), command=self.generate_ai_bio_for_selected)
         ai_tb_menu.add_command(label=i18n.tr("ai_chronicle"), command=self.open_chronicle_export_dialog)
@@ -777,28 +813,41 @@ class StammbaumApp(tk.Tk):
         ai_mb.configure(menu=ai_tb_menu)
         ai_mb.pack(side=tk.LEFT, padx=2)
 
-        # Zeile 2: Design + Hintergrund + Ansicht + Zoom
+        # Zeile 2: Design + KI-Design + Hintergrund + Layout + Ansicht + Zoom
         ttk.Label(tb2, text=i18n.tr("design"), style="Toolbar.TLabel").pack(side=tk.LEFT, padx=(2, 4))
         theme_box = ttk.Combobox(
-            tb2, textvariable=self.theme_name, values=list(THEMES), state="readonly", width=15
+            tb2, textvariable=self.theme_name, values=list(THEMES), state="readonly", width=14
         )
         theme_box.pack(side=tk.LEFT, padx=2)
         theme_box.bind("<<ComboboxSelected>>", lambda _e: self.apply_design())
+        self._theme_box = theme_box
+        btn(tb2, "ai_design_btn", self.open_ai_design_dialog)
         btn(tb2, "bg_color", self.choose_bg_color)
         btn(tb2, "bg_image", self.choose_bg_image)
         btn(tb2, "bg_reset", self.reset_bg)
 
-        ttk.Separator(tb2, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6, pady=2)
+        ttk.Separator(tb2, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=5, pady=2)
+        ttk.Label(tb2, text=i18n.tr("layout_label"), style="Toolbar.TLabel").pack(side=tk.LEFT, padx=(2, 4))
+        layout_labels = [self._layout_label(k) for k in LAYOUT_KEYS]
+        self.layout_style_var.set(self._layout_label(self.layout_style_key))
+        layout_box = ttk.Combobox(
+            tb2, textvariable=self.layout_style_var, state="readonly", width=22, values=layout_labels
+        )
+        layout_box.pack(side=tk.LEFT, padx=2)
+        layout_box.bind("<<ComboboxSelected>>", self._on_layout_style_changed)
+        self._layout_box = layout_box
+
+        ttk.Separator(tb2, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=5, pady=2)
         ttk.Label(tb2, text=i18n.tr("view_label"), style="Toolbar.TLabel").pack(side=tk.LEFT, padx=(2, 4))
         view_labels = [self._view_label(k) for k in VIEW_KEYS]
         self.view_mode_var.set(self._view_label(self.view_mode_key))
         view_box = ttk.Combobox(
-            tb2, textvariable=self.view_mode_var, state="readonly", width=23, values=view_labels
+            tb2, textvariable=self.view_mode_var, state="readonly", width=19, values=view_labels
         )
         view_box.pack(side=tk.LEFT, padx=2)
         view_box.bind("<<ComboboxSelected>>", self._on_view_mode_changed)
 
-        ttk.Separator(tb2, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6, pady=2)
+        ttk.Separator(tb2, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=5, pady=2)
         ttk.Button(
             tb2, text="−", width=3, style="Toolbar.TButton", command=lambda: self.zoom_step(1 / 1.15)
         ).pack(side=tk.LEFT, padx=1)
@@ -854,6 +903,10 @@ class StammbaumApp(tk.Tk):
 
     def _on_view_mode_changed(self, _event=None) -> None:
         self.view_mode_key = self._view_key_from_label(self.view_mode_var.get())
+        self.redraw()
+
+    def _on_layout_style_changed(self, _event=None) -> None:
+        self.layout_style_key = self._layout_key_from_label(self.layout_style_var.get())
         self.redraw()
 
     def _build_editor(self) -> None:
@@ -1652,6 +1705,8 @@ class StammbaumApp(tk.Tk):
         )
         if not path:
             return
+        theme = get_theme(self.theme_name.get())
+        eff_motto = self._active_motto or theme.get("motto") or None
         export_svg(
             self.tree,
             path,
@@ -1659,6 +1714,8 @@ class StammbaumApp(tk.Tk):
             focus_id=self.selected_id if self.view_mode_key != "all" else None,
             theme_name=self.theme_name.get(),
             bg_color=self.bg_color.get(),
+            layout_style=self.layout_style_key,
+            motto=eff_motto,
         )
         self.set_status(f"SVG exportiert: {os.path.basename(path)}")
 
@@ -2801,11 +2858,191 @@ class StammbaumApp(tk.Tk):
         except Exception as exc:
             messagebox.showerror("KI-Biografie fehlgeschlagen", str(exc))
 
+    def open_ai_design_dialog(self) -> tk.Toplevel:
+        self.apply_editor_safely()
+        dlg = tk.Toplevel(self)
+        dlg.title(i18n.tr("ai_design_title"))
+        dlg.geometry("560x580")
+        dlg.minsize(480, 480)
+        dlg.transient(self)
+        dlg.grab_set()
+        self._style_dialog(dlg)
+
+        pal = self._ui_palette(get_theme(self.theme_name.get()))
+
+        ttk.Label(
+            dlg,
+            text=i18n.tr("ai_design_hint"),
+            wraplength=520,
+            padding=(14, 12, 14, 4),
+        ).pack(anchor=tk.W)
+
+        ttk.Label(dlg, text=i18n.tr("ai_design_mood"), wraplength=520).pack(
+            anchor=tk.W, padx=14, pady=(6, 2)
+        )
+        mood_var = tk.StringVar(value="")
+        mood_ent = ttk.Entry(dlg, textvariable=mood_var)
+        mood_ent.pack(fill=tk.X, padx=14)
+
+        cfg_initial = load_ai_config()
+        use_ai_var = tk.BooleanVar(value=cfg_initial.has_api_key())
+        ttk.Checkbutton(
+            dlg,
+            text=i18n.tr("ai_design_use_ai"),
+            variable=use_ai_var,
+        ).pack(anchor=tk.W, padx=14, pady=(8, 6))
+
+        state: dict[str, object] = {"proposal": None}
+
+        # Vorschau-Bereich
+        preview = ttk.LabelFrame(dlg, text=i18n.tr("ai_design_palette"), padding=10)
+        preview.pack(fill=tk.BOTH, expand=True, padx=14, pady=(4, 8))
+
+        title_row = ttk.Frame(preview, style="Sidebar.TFrame")
+        title_row.pack(fill=tk.X, pady=(0, 6))
+        name_lbl = ttk.Label(title_row, text="—", style="Heading.TLabel")
+        name_lbl.pack(side=tk.LEFT)
+        mono_lbl = ttk.Label(title_row, text="", style="Section.TLabel")
+        mono_lbl.pack(side=tk.RIGHT)
+
+        swatch_frame = ttk.Frame(preview, style="Sidebar.TFrame")
+        swatch_frame.pack(fill=tk.X, pady=(2, 8))
+
+        meta_grid = ttk.Frame(preview, style="Sidebar.TFrame")
+        meta_grid.pack(fill=tk.X, pady=(0, 6))
+        meta_grid.columnconfigure(1, weight=1)
+
+        meta_labels: dict[str, ttk.Label] = {}
+        for r_idx, key in (
+            (0, "ai_design_motto"),
+            (1, "ai_design_artwork"),
+            (2, "ai_design_layout"),
+            (3, "ai_design_connectors"),
+        ):
+            ttk.Label(meta_grid, text=i18n.tr(key), style="Muted.TLabel").grid(
+                row=r_idx, column=0, sticky="w", padx=(0, 8), pady=1
+            )
+            val_lbl = ttk.Label(meta_grid, text="—", style="Sidebar.TLabel", wraplength=360)
+            val_lbl.grid(row=r_idx, column=1, sticky="w", pady=1)
+            meta_labels[key] = val_lbl
+
+        ttk.Label(preview, text=i18n.tr("ai_design_rationale"), style="Muted.TLabel").pack(
+            anchor=tk.W, pady=(4, 2)
+        )
+        rat_text = tk.Text(preview, height=5, wrap=tk.WORD, font=(UI_FONT, 9), state=tk.DISABLED)
+        self._style_tk_text(rat_text)
+        rat_text.pack(fill=tk.BOTH, expand=True)
+
+        apply_btn = ttk.Button(
+            dlg, text=i18n.tr("ai_design_apply"), style="Accent.TButton", state="disabled"
+        )
+
+        def render_proposal(prop: dict) -> None:
+            state["proposal"] = prop
+            t_spec = prop.get("theme", {})
+            name_lbl.configure(text=str(prop.get("name", "Kreativ-Design")))
+            mono = str(prop.get("monogram") or t_spec.get("monogram") or "")
+            mono_lbl.configure(text=f"{i18n.tr('ai_design_monogram')} {mono}" if mono else "")
+
+            for child in swatch_frame.winfo_children():
+                child.destroy()
+            swatch_keys = [
+                ("Hintergrund", "bg"),
+                ("Akzent", "accent"),
+                ("Linien", "line"),
+                ("M", "male_bar"),
+                ("W", "female_bar"),
+                ("Dekor", "ornament_color"),
+            ]
+            for lbl_txt, c_key in swatch_keys:
+                hex_col = str(t_spec.get(c_key) or "#cccccc")
+                cell = ttk.Frame(swatch_frame, style="Sidebar.TFrame")
+                cell.pack(side=tk.LEFT, padx=(0, 8))
+                sw = tk.Canvas(
+                    cell, width=42, height=26, highlightthickness=1,
+                    highlightbackground=str(pal["ui_border"]), bg=hex_col,
+                )
+                sw.pack()
+                ttk.Label(cell, text=lbl_txt, style="Muted.TLabel").pack()
+
+            motto_val = str(prop.get("motto") or t_spec.get("motto") or "—")
+            art_key = str(prop.get("artwork") or t_spec.get("artwork") or "minimal")
+            lay_key = str(prop.get("layout_style") or "classic")
+            conn_key = str(prop.get("connector_style") or t_spec.get("connector_style") or "curved")
+
+            meta_labels["ai_design_motto"].configure(text=motto_val)
+            meta_labels["ai_design_artwork"].configure(text=self._artwork_label(art_key))
+            meta_labels["ai_design_layout"].configure(text=self._layout_label(lay_key))
+            meta_labels["ai_design_connectors"].configure(
+                text=i18n.tr("conn_curved") if conn_key == "curved" else i18n.tr("conn_orthogonal")
+            )
+
+            rat_text.configure(state=tk.NORMAL)
+            rat_text.delete("1.0", tk.END)
+            rat_text.insert("1.0", str(prop.get("rationale") or ""))
+            rat_text.configure(state=tk.DISABLED)
+            apply_btn.configure(state="normal")
+
+        def do_generate() -> None:
+            try:
+                cfg = load_ai_config() if use_ai_var.get() else None
+                prop = suggest_ai_design(
+                    self.tree,
+                    config=cfg,
+                    mood_prompt=mood_var.get().strip(),
+                    use_ai=bool(use_ai_var.get()),
+                )
+                render_proposal(prop)
+            except Exception as exc:
+                messagebox.showerror("KI-Designvorschlag", str(exc), parent=dlg)
+
+        def do_apply() -> None:
+            prop = state.get("proposal")
+            if not isinstance(prop, dict):
+                return
+            name = str(prop.get("name") or "Familien-Design").strip()
+            t_spec = dict(prop.get("theme") or {})
+            registered = register_custom_theme(name, t_spec)
+            if self._theme_box is not None and self._theme_box.winfo_exists():
+                self._theme_box.configure(values=list(THEMES))
+            self.theme_name.set(registered)
+            rec_layout = str(prop.get("layout_style") or "")
+            if rec_layout in LAYOUT_KEYS:
+                self.layout_style_key = rec_layout
+                self.layout_style_var.set(self._layout_label(rec_layout))
+            self._active_motto = str(prop.get("motto") or t_spec.get("motto") or "")
+            self._active_monogram = str(prop.get("monogram") or t_spec.get("monogram") or "")
+            self.apply_design()
+            self.set_status(f"Design übernommen: {registered}")
+            dlg.destroy()
+
+        apply_btn.configure(command=do_apply)
+
+        btns = ttk.Frame(dlg, padding=(14, 6, 14, 14))
+        btns.pack(fill=tk.X)
+        ttk.Button(btns, text=i18n.tr("ai_design_generate"), command=do_generate).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
+        apply_btn.pack(in_=btns, side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 8))
+        ttk.Button(btns, text=i18n.tr("cancel"), command=dlg.destroy).pack(side=tk.LEFT)
+
+        mood_ent.bind("<Return>", lambda _e: do_generate())
+        # Sofortigen Offline-Erstentwurf anzeigen (keine Wartezeit)
+        try:
+            render_proposal(suggest_ai_design(self.tree, config=None, mood_prompt="", use_ai=False))
+        except Exception:
+            pass
+        return dlg
+
     # ---------------------------------------------------------- Design/Hintergrund
     def apply_design(self) -> None:
         theme = get_theme(self.theme_name.get())
         self.bg_color.set(theme["bg"])
         self.bg_image = None
+        if theme.get("motto"):
+            self._active_motto = str(theme.get("motto", ""))
+        if theme.get("monogram"):
+            self._active_monogram = str(theme.get("monogram", ""))
         self._apply_ui_theme(theme)
         self.redraw(apply_first=False)
 
@@ -2833,26 +3070,48 @@ class StammbaumApp(tk.Tk):
         self.redraw(apply_first=False)
 
     # ---------------------------------------------------------- Druck/Export
-    def export_dialog(self) -> None:
+    def export_dialog(self) -> tk.Toplevel:
         self.apply_editor_safely()
         dlg = tk.Toplevel(self)
         dlg.title(i18n.tr("print_export"))
-        dlg.geometry("460x500")
+        dlg.geometry("520x620")
+        dlg.minsize(480, 520)
         dlg.transient(self)
         dlg.grab_set()
         self._style_dialog(dlg)
 
-        pad = {"padx": 14, "pady": (8, 0)}
+        pal = self._ui_palette(get_theme(self.theme_name.get()))
 
-        ttk.Label(dlg, text=i18n.tr("format")).pack(anchor=tk.W, **pad)
+        # Feste untere Aktionsleiste
+        btns = ttk.Frame(dlg, padding=(14, 10, 14, 12))
+        btns.pack(side=tk.BOTTOM, fill=tk.X)
+        ttk.Separator(dlg, orient=tk.HORIZONTAL).pack(side=tk.BOTTOM, fill=tk.X)
+
+        # Scrollbarer Inhaltsbereich
+        body_outer = ttk.Frame(dlg)
+        body_outer.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        sc_canvas = tk.Canvas(body_outer, highlightthickness=0, bg=str(pal["ui_bg"]))
+        sc_bar = ttk.Scrollbar(body_outer, orient=tk.VERTICAL, command=sc_canvas.yview)
+        body = ttk.Frame(sc_canvas, padding=(14, 10, 14, 12))
+        win_id = sc_canvas.create_window((0, 0), window=body, anchor="nw")
+        sc_canvas.configure(yscrollcommand=sc_bar.set)
+        sc_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sc_bar.pack(side=tk.RIGHT, fill=tk.Y)
+        body.bind("<Configure>", lambda _e: sc_canvas.configure(scrollregion=sc_canvas.bbox("all")))
+        sc_canvas.bind("<Configure>", lambda e: sc_canvas.itemconfigure(win_id, width=e.width))
+
+        pad = {"pady": (8, 2)}
+
+        # 1. Format & benutzerdefinierte mm
+        ttk.Label(body, text=i18n.tr("format")).pack(anchor=tk.W, pady=(0, 2))
         custom_lbl = i18n.tr("custom_format")
         fmt_values = list(PAGE_SIZES) + [custom_lbl]
         fmt_var = tk.StringVar(value="Buch A4 (210×297 mm)")
-        fmt_cb = ttk.Combobox(dlg, textvariable=fmt_var, values=fmt_values, state="readonly")
-        fmt_cb.pack(fill=tk.X, padx=14)
+        fmt_cb = ttk.Combobox(body, textvariable=fmt_var, values=fmt_values, state="readonly")
+        fmt_cb.pack(fill=tk.X)
 
-        custom_frame = ttk.Frame(dlg)
-        custom_frame.pack(fill=tk.X, padx=14, pady=(6, 0))
+        custom_frame = ttk.Frame(body)
+        custom_frame.pack(fill=tk.X, pady=(6, 0))
         ttk.Label(custom_frame, text=i18n.tr("width_mm")).pack(side=tk.LEFT)
         w_mm_var = tk.StringVar(value="420")
         w_ent = ttk.Entry(custom_frame, textvariable=w_mm_var, width=8, state="disabled")
@@ -2869,26 +3128,113 @@ class StammbaumApp(tk.Tk):
 
         fmt_cb.bind("<<ComboboxSelected>>", on_fmt_change)
 
-        ttk.Label(dlg, text=i18n.tr("orientation")).pack(anchor=tk.W, **pad)
+        # 2. Ausrichtung + Auto-Querformat
+        ttk.Label(body, text=i18n.tr("orientation")).pack(anchor=tk.W, **pad)
         orient_var = tk.StringVar(value="portrait")
-        o_frame = ttk.Frame(dlg)
-        o_frame.pack(fill=tk.X, padx=14)
+        o_frame = ttk.Frame(body)
+        o_frame.pack(fill=tk.X)
         ttk.Radiobutton(o_frame, text=i18n.tr("portrait"), variable=orient_var, value="portrait").pack(side=tk.LEFT)
         ttk.Radiobutton(o_frame, text=i18n.tr("landscape"), variable=orient_var, value="landscape").pack(side=tk.LEFT, padx=14)
+        auto_orient_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            body, text=i18n.tr("auto_orient"), variable=auto_orient_var
+        ).pack(anchor=tk.W, pady=(4, 0))
 
-        ttk.Label(dlg, text=i18n.tr("mode")).pack(anchor=tk.W, **pad)
-        mode_map = {i18n.tr("mode_fit"): "fit", i18n.tr("mode_tile"): "tile"}
-        mode_var = tk.StringVar(value=i18n.tr("mode_fit"))
-        ttk.Combobox(dlg, textvariable=mode_var, values=list(mode_map), state="readonly").pack(fill=tk.X, padx=14)
+        # 3. Seitenaufteilung / Druckmodus (mit intelligentem Standard & Tipp)
+        ttk.Label(body, text=i18n.tr("mode")).pack(anchor=tk.W, **pad)
+        mode_map = {
+            i18n.tr("mode_smart_branches"): "smart_branches",
+            i18n.tr("mode_generations"): "generations",
+            i18n.tr("mode_fit"): "fit",
+            i18n.tr("mode_tile_crops"): "tile",
+        }
+        is_large_tree = len(self.tree.persons) > 16
+        default_mode_lbl = i18n.tr("mode_smart_branches") if is_large_tree else i18n.tr("mode_fit")
+        mode_var = tk.StringVar(value=default_mode_lbl)
+        ttk.Combobox(body, textvariable=mode_var, values=list(mode_map), state="readonly").pack(fill=tk.X)
+        tip_text = i18n.tr("export_tip_large") if is_large_tree else i18n.tr("export_tip_small")
+        ttk.Label(body, text=tip_text, wraplength=470, foreground=str(pal["ui_muted"])).pack(
+            anchor=tk.W, pady=(3, 2)
+        )
 
-        ttk.Label(dlg, text=i18n.tr("scope")).pack(anchor=tk.W, **pad)
+        # 4. Bereich + Layout-Stil
+        ttk.Label(body, text=i18n.tr("scope")).pack(anchor=tk.W, **pad)
         scope_labels = [self._view_label(k) for k in VIEW_KEYS]
         scope_var = tk.StringVar(value=self._view_label(self.view_mode_key))
-        ttk.Combobox(dlg, textvariable=scope_var, values=scope_labels, state="readonly").pack(fill=tk.X, padx=14)
+        ttk.Combobox(body, textvariable=scope_var, values=scope_labels, state="readonly").pack(fill=tk.X)
 
-        ttk.Label(dlg, text=i18n.tr("design")).pack(anchor=tk.W, **pad)
+        ttk.Label(body, text=i18n.tr("export_layout_style")).pack(anchor=tk.W, **pad)
+        layout_labels = [self._layout_label(k) for k in LAYOUT_KEYS]
+        exp_layout_var = tk.StringVar(value=self._layout_label(self.layout_style_key))
+        ttk.Combobox(body, textvariable=exp_layout_var, values=layout_labels, state="readonly").pack(fill=tk.X)
+
+        # 5. Design + Dekor / Artwork + Linienstil
+        ttk.Label(body, text=i18n.tr("design")).pack(anchor=tk.W, **pad)
         theme_var = tk.StringVar(value=self.theme_name.get())
-        ttk.Combobox(dlg, textvariable=theme_var, values=list(THEMES), state="readonly").pack(fill=tk.X, padx=14)
+        theme_cb = ttk.Combobox(body, textvariable=theme_var, values=list(THEMES), state="readonly")
+        theme_cb.pack(fill=tk.X)
+
+        art_row = ttk.Frame(body)
+        art_row.pack(fill=tk.X, pady=(8, 0))
+        art_row.columnconfigure(0, weight=1)
+        art_row.columnconfigure(1, weight=1)
+        ttk.Label(art_row, text=i18n.tr("export_artwork")).grid(row=0, column=0, sticky="w")
+        ttk.Label(art_row, text=i18n.tr("export_connector")).grid(row=0, column=1, sticky="w", padx=(8, 0))
+
+        default_lbl = i18n.tr("theme_default")
+        art_values = [default_lbl] + [self._artwork_label(k) for k in ARTWORK_STYLES]
+        art_var = tk.StringVar(value=default_lbl)
+        ttk.Combobox(art_row, textvariable=art_var, values=art_values, state="readonly").grid(
+            row=1, column=0, sticky="ew", pady=(2, 0)
+        )
+
+        conn_map = {
+            default_lbl: None,
+            i18n.tr("conn_curved"): "curved",
+            i18n.tr("conn_orthogonal"): "orthogonal",
+        }
+        conn_var = tk.StringVar(value=default_lbl)
+        ttk.Combobox(art_row, textvariable=conn_var, values=list(conn_map), state="readonly").grid(
+            row=1, column=1, sticky="ew", padx=(8, 0), pady=(2, 0)
+        )
+
+        # 6. Titel & Motto / Untertitel
+        cur_theme = get_theme(theme_var.get())
+        ttk.Label(body, text=i18n.tr("export_title")).pack(anchor=tk.W, **pad)
+        title_var = tk.StringVar(value=i18n.tr("app_title"))
+        ttk.Entry(body, textvariable=title_var).pack(fill=tk.X)
+
+        ttk.Label(body, text=i18n.tr("export_motto")).pack(anchor=tk.W, **pad)
+        init_motto = self._active_motto or str(cur_theme.get("motto") or "")
+        motto_var = tk.StringVar(value=init_motto)
+        ttk.Entry(body, textvariable=motto_var).pack(fill=tk.X)
+
+        def on_theme_change(_e=None) -> None:
+            th = get_theme(theme_var.get())
+            th_motto = str(th.get("motto") or "")
+            if th_motto:
+                motto_var.set(th_motto)
+
+        theme_cb.bind("<<ComboboxSelected>>", on_theme_change)
+
+        def _export_opts() -> dict:
+            scope_key = self._view_key_from_label(scope_var.get())
+            layout_key = self._layout_key_from_label(exp_layout_var.get())
+            artwork_key = self._artwork_key_from_label(art_var.get())
+            conn_key = conn_map.get(conn_var.get())
+            c_title = title_var.get().strip() or None
+            c_motto = motto_var.get().strip() or None
+            return {
+                "view": scope_key,
+                "focus_id": self.selected_id if scope_key != "all" else None,
+                "theme_name": theme_var.get(),
+                "bg_color": self.bg_color.get(),
+                "layout_style": layout_key,
+                "artwork": artwork_key,
+                "connector_style": conn_key,
+                "custom_title": c_title,
+                "motto": c_motto,
+            }
 
         def do_export_pdf() -> None:
             custom_sz = None
@@ -2911,19 +3257,17 @@ class StammbaumApp(tk.Tk):
             )
             if not path:
                 return
-            scope_key = self._view_key_from_label(scope_var.get())
+            opts = _export_opts()
             try:
                 pages = export_view(
                     self.tree,
                     path,
-                    view=scope_key,
-                    focus_id=self.selected_id if scope_key != "all" else None,
                     page_label=fmt_var.get(),
                     custom_size=custom_sz,
                     mode=mode_map.get(mode_var.get(), "fit"),
-                    theme_name=theme_var.get(),
-                    bg_color=self.bg_color.get(),
                     landscape=(orient_var.get() == "landscape"),
+                    auto_orient=bool(auto_orient_var.get()),
+                    **opts,
                 )
                 self.set_status(f"PDF exportiert ({pages} Seite(n)): {os.path.basename(path)}")
                 if sys.platform == "win32" and messagebox.askyesno(
@@ -2948,31 +3292,302 @@ class StammbaumApp(tk.Tk):
             )
             if not path:
                 return
-            scope_key = self._view_key_from_label(scope_var.get())
+            opts = _export_opts()
             try:
-                export_svg(
-                    self.tree,
-                    path,
-                    view=scope_key,
-                    focus_id=self.selected_id if scope_key != "all" else None,
-                    theme_name=theme_var.get(),
-                    bg_color=self.bg_color.get(),
-                )
+                export_svg(self.tree, path, **opts)
                 self.set_status(f"SVG exportiert: {os.path.basename(path)}")
                 dlg.destroy()
             except Exception as exc:
                 messagebox.showerror("Export fehlgeschlagen", str(exc), parent=dlg)
 
-        btns = ttk.Frame(dlg, padding=(14, 18))
-        btns.pack(fill=tk.X)
         ttk.Button(btns, text=i18n.tr("export_pdf_btn"), command=do_export_pdf, style="Accent.TButton").pack(
             side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 6)
         )
         ttk.Button(btns, text=i18n.tr("export_svg_btn"), command=do_export_svg).pack(
             side=tk.LEFT, expand=True, fill=tk.X
         )
+        return dlg
 
     # ---------------------------------------------------------- Zeichnen
+    def _create_rounded_rect(
+        self, x1: float, y1: float, x2: float, y2: float, r: float, **kwargs
+    ) -> int:
+        w = max(0.0, x2 - x1)
+        h = max(0.0, y2 - y1)
+        rad = max(0.0, min(float(r), w / 2.0, h / 2.0))
+        if rad <= 0.8:
+            return self.canvas.create_rectangle(x1, y1, x2, y2, **kwargs)
+        pts = [
+            x1 + rad, y1,
+            x1 + rad, y1,
+            x2 - rad, y1,
+            x2 - rad, y1,
+            x2, y1,
+            x2, y1 + rad,
+            x2, y1 + rad,
+            x2, y2 - rad,
+            x2, y2 - rad,
+            x2, y2,
+            x2 - rad, y2,
+            x2 - rad, y2,
+            x1 + rad, y2,
+            x1 + rad, y2,
+            x1, y2,
+            x1, y2 - rad,
+            x1, y2 - rad,
+            x1, y1 + rad,
+            x1, y1 + rad,
+            x1, y1,
+        ]
+        return self.canvas.create_polygon(pts, smooth=True, **kwargs)
+
+    @staticmethod
+    def _person_initials(p: Person) -> str:
+        g = (p.given_names or "").strip()
+        s = (p.effective_surname() or "").strip()
+        parts: list[str] = []
+        if g:
+            parts.append(g[0].upper())
+        if s:
+            parts.append(s[0].upper())
+        if not parts:
+            full = (p.full_name() or "").strip()
+            if full:
+                return full[:2].upper()
+            return "?"
+        return "".join(parts)
+
+    def _draw_canvas_artwork(self, theme: dict, width: float, height: float) -> None:
+        """Zeichnet dezente Eck-Ornamente / botanische Akzente auf den Canvas-Hintergrund."""
+        artwork = str(theme.get("artwork", "minimal") or "minimal")
+        orn = str(theme.get("ornament_color") or theme.get("box_shadow") or "#dcd6c8")
+        acc = str(theme.get("accent") or "#9c7943")
+        w = max(width, 640.0)
+        h = max(height, 420.0)
+        x0, y0 = -36.0, -36.0
+        x1, y1 = w + 36.0, h + 36.0
+        tags = ("tree", "bg_art")
+
+        if artwork == "botanical":
+            for cx, cy, dx, dy in (
+                (x0 + 14, y0 + 14, 1, 1),
+                (x1 - 14, y0 + 14, -1, 1),
+                (x0 + 14, y1 - 14, 1, -1),
+                (x1 - 14, y1 - 14, -1, -1),
+            ):
+                self.canvas.create_line(
+                    cx, cy + dy * 52, cx + dx * 18, cy + dy * 18, cx + dx * 62, cy,
+                    smooth=True, fill=orn, width=2.2, tags=tags,
+                )
+                for lx, ly, rx, ry in (
+                    (cx + dx * 22, cy + dy * 28, 11, 6),
+                    (cx + dx * 38, cy + dy * 12, 10, 5),
+                    (cx + dx * 10, cy + dy * 42, 6, 10),
+                ):
+                    self.canvas.create_oval(
+                        lx - rx, ly - ry, lx + rx, ly + ry,
+                        fill=orn, outline="", tags=tags,
+                    )
+        elif artwork == "watercolor":
+            for cx, cy, rad in (
+                (x0 + 36, y0 + 30, 52),
+                (x1 - 36, y0 + 34, 46),
+                (x0 + 40, y1 - 32, 48),
+                (x1 - 38, y1 - 34, 54),
+            ):
+                self.canvas.create_oval(
+                    cx - rad, cy - rad * 0.72, cx + rad, cy + rad * 0.72,
+                    fill=orn, outline="", tags=tags,
+                )
+        elif artwork == "floral":
+            for cx, cy, dx, dy in (
+                (x0 + 26, y0 + 26, 1, 1),
+                (x1 - 26, y0 + 26, -1, 1),
+                (x0 + 26, y1 - 26, 1, -1),
+                (x1 - 26, y1 - 26, -1, -1),
+            ):
+                for ang in range(0, 360, 72):
+                    rad_a = math.radians(ang)
+                    px = cx + math.cos(rad_a) * 11
+                    py = cy + math.sin(rad_a) * 11
+                    self.canvas.create_oval(
+                        px - 7, py - 7, px + 7, py + 7,
+                        fill=orn, outline="", tags=tags,
+                    )
+                self.canvas.create_oval(cx - 4, cy - 4, cx + 4, cy + 4, fill=acc, outline="", tags=tags)
+                self.canvas.create_line(
+                    cx + dx * 14, cy + dy * 6, cx + dx * 44, cy + dy * 12,
+                    smooth=True, fill=orn, width=1.6, tags=tags,
+                )
+        elif artwork == "vintage":
+            self.canvas.create_rectangle(x0 + 8, y0 + 8, x1 - 8, y1 - 8, outline=orn, width=1.5, tags=tags)
+            for cx, cy, dx, dy in (
+                (x0 + 14, y0 + 14, 1, 1),
+                (x1 - 14, y0 + 14, -1, 1),
+                (x0 + 14, y1 - 14, 1, -1),
+                (x1 - 14, y1 - 14, -1, -1),
+            ):
+                self.canvas.create_line(cx, cy + dy * 28, cx, cy, cx + dx * 28, cy, fill=acc, width=1.6, tags=tags)
+        elif artwork == "celestial":
+            for sx, sy, sz in (
+                (x0 + 30, y0 + 26, 9),
+                (x0 + 62, y0 + 48, 5),
+                (x1 - 34, y0 + 28, 8),
+                (x1 - 60, y0 + 52, 5),
+                (x0 + 34, y1 - 30, 7),
+                (x1 - 30, y1 - 28, 9),
+            ):
+                self.canvas.create_line(sx - sz, sy, sx + sz, sy, fill=orn, width=1.5, tags=tags)
+                self.canvas.create_line(sx, sy - sz, sx, sy + sz, fill=orn, width=1.5, tags=tags)
+                self.canvas.create_oval(sx - 2, sy - 2, sx + 2, sy + 2, fill=acc, outline="", tags=tags)
+        else:  # minimal
+            for cx, cy, dx, dy in (
+                (x0 + 12, y0 + 12, 1, 1),
+                (x1 - 12, y0 + 12, -1, 1),
+                (x0 + 12, y1 - 12, 1, -1),
+                (x1 - 12, y1 - 12, -1, -1),
+            ):
+                self.canvas.create_line(cx, cy + dy * 22, cx, cy, cx + dx * 22, cy, fill=orn, width=1.6, tags=tags)
+
+    def _group_curved_edges(
+        self, edges: list
+    ) -> tuple[list[tuple[float, float, float, float, float, float, float, float, object]], set[int]]:
+        """Wandelt orthogonale Bus-Kanten (horizontal & vertikal) in geschwungene S-Kurven um."""
+        consumed: set[int] = set()
+        curves: list[tuple[float, float, float, float, float, float, float, float, object]] = []
+
+        # 1. Horizontale Bus-Kanten (classic / tree_up / ancestors / hourglass)
+        for b_idx, bus in enumerate(edges):
+            if b_idx in consumed:
+                continue
+            if bus.kind == "child" and not bus.label and abs(bus.y1 - bus.y2) < 0.8 and abs(bus.x2 - bus.x1) > 1.0:
+                mid_y = bus.y1
+                bx_min = min(bus.x1, bus.x2) - 1.5
+                bx_max = max(bus.x1, bus.x2) + 1.5
+                stems = []
+                drops = []
+                twins = []
+                for idx, e in enumerate(edges):
+                    if idx == b_idx or idx in consumed:
+                        continue
+                    if e.kind == "child" and abs(e.x1 - e.x2) < 0.8 and bx_min <= e.x1 <= bx_max:
+                        if abs(e.y2 - mid_y) < 0.8 and abs(e.y1 - mid_y) > 1.0:
+                            stems.append((idx, e))
+                        elif abs(e.y1 - mid_y) < 0.8 and abs(e.y2 - mid_y) > 1.0:
+                            drops.append((idx, e))
+                    elif e.kind == "twin" and bx_min <= e.x1 <= bx_max and abs(e.y1 - mid_y) < 0.8:
+                        twins.append((idx, e))
+                if len(stems) == 1 and (drops or twins):
+                    s_idx, stem = stems[0]
+                    px, py = stem.x1, stem.y1
+                    consumed.add(b_idx)
+                    consumed.add(s_idx)
+                    for d_idx, d_edge in drops:
+                        consumed.add(d_idx)
+                        ex, ey = d_edge.x2, d_edge.y2
+                        my = (py + ey) / 2.0
+                        curves.append((px, py, px, my, ex, my, ex, ey, d_edge))
+                    seen_apex: set[tuple[int, int]] = set()
+                    for _t_idx, t_edge in twins:
+                        key = (round(t_edge.x1), round(t_edge.y1))
+                        if key not in seen_apex:
+                            seen_apex.add(key)
+                            ex, ey = t_edge.x1, t_edge.y1
+                            my = (py + ey) / 2.0
+                            curves.append((px, py, px, my, ex, my, ex, ey, stem))
+
+        # 2. Vertikale Bus-Kanten (horizontal layout: links -> rechts)
+        for b_idx, bus in enumerate(edges):
+            if b_idx in consumed:
+                continue
+            if bus.kind == "child" and not bus.label and abs(bus.x1 - bus.x2) < 0.8 and abs(bus.y2 - bus.y1) > 1.0:
+                mid_x = bus.x1
+                by_min = min(bus.y1, bus.y2) - 1.5
+                by_max = max(bus.y1, bus.y2) + 1.5
+                stems = []
+                drops = []
+                for idx, e in enumerate(edges):
+                    if idx == b_idx or idx in consumed:
+                        continue
+                    if e.kind == "child" and abs(e.y1 - e.y2) < 0.8 and by_min <= e.y1 <= by_max:
+                        if abs(e.x2 - mid_x) < 0.8 and abs(e.x1 - mid_x) > 1.0:
+                            stems.append((idx, e))
+                        elif abs(e.x1 - mid_x) < 0.8 and abs(e.x2 - mid_x) > 1.0:
+                            drops.append((idx, e))
+                if len(stems) == 1 and drops:
+                    s_idx, stem = stems[0]
+                    px, py = stem.x1, stem.y1
+                    consumed.add(b_idx)
+                    consumed.add(s_idx)
+                    for d_idx, d_edge in drops:
+                        consumed.add(d_idx)
+                        ex, ey = d_edge.x2, d_edge.y2
+                        mx = (px + ex) / 2.0
+                        curves.append((px, py, mx, py, mx, ey, ex, ey, d_edge))
+
+        return curves, consumed
+
+    def _draw_curved_connector(
+        self,
+        x1: float,
+        y1: float,
+        cx1: float,
+        cy1: float,
+        cx2: float,
+        cy2: float,
+        x2: float,
+        y2: float,
+        edge,
+        theme: dict,
+    ) -> None:
+        style = getattr(edge, "style", "solid") or "solid"
+        color = self._edge_color(edge, theme)
+        lw = 1.9
+        kwargs: dict = {
+            "fill": color,
+            "width": lw,
+            "smooth": True,
+            "splinesteps": 24,
+            "tags": ("tree",),
+        }
+        if style == "dashed":
+            kwargs["dash"] = (6, 4)
+        elif style == "dotted":
+            kwargs["dash"] = (2, 3)
+        self.canvas.create_line(x1, y1, cx1, cy1, cx2, cy2, x2, y2, **kwargs)
+        if getattr(edge, "label", ""):
+            mx = (x1 + x2) / 2.0
+            my = (y1 + y2) / 2.0
+            self._draw_edge_pill(mx, my, edge.label, color, theme["subtext"], (UI_FONT, 7), theme)
+
+    def _draw_edge_pill(
+        self,
+        mx: float,
+        my: float,
+        label: str,
+        pill_outline: str,
+        txt_fill: str,
+        font_spec: tuple,
+        theme: dict,
+    ) -> None:
+        pill_w = max(28.0, len(label) * 6.5 + 14.0)
+        pill_h = 17.0
+        pill_fill = theme.get("box_fill", "#ffffff")
+        self._create_rounded_rect(
+            mx - pill_w / 2.0,
+            my - pill_h / 2.0,
+            mx + pill_w / 2.0,
+            my + pill_h / 2.0,
+            pill_h / 2.0,
+            fill=pill_fill,
+            outline=pill_outline,
+            width=1.2,
+            tags=("tree",),
+        )
+        self.canvas.create_text(
+            mx, my, text=label, fill=txt_fill, font=font_spec, tags=("tree",),
+        )
+
     def redraw(self, apply_first: bool = True) -> None:
         if apply_first:
             self.apply_editor_safely()
@@ -2999,7 +3614,9 @@ class StammbaumApp(tk.Tk):
         focus = self.selected_id if self.view_mode_key != "all" else None
         if self.view_mode_key == "hourglass" and focus and focus in self.tree.persons:
             sub = self.tree
-            self._layout = layout_for_view(self.tree, self.tree.root_ids, "hourglass", focus)
+            self._layout = layout_for_view(
+                self.tree, self.tree.root_ids, "hourglass", focus, layout_style=self.layout_style_key
+            )
         else:
             sub = self.tree.subtree(focus, self.view_mode_key)
             self._layout = layout_for_view(
@@ -3007,6 +3624,7 @@ class StammbaumApp(tk.Tk):
                 sub.root_ids,
                 "ancestors" if self.view_mode_key == "ancestors" else "descendants",
                 focus,
+                layout_style=self.layout_style_key,
             )
         if not self._layout.nodes:
             self.set_status("—")
@@ -3014,11 +3632,24 @@ class StammbaumApp(tk.Tk):
 
         self._origin = (0.0, 0.0)
 
-        # 1. Verbindungslinien (mit Stil, Farbe, Zwilling-Chevron & Pill-Badges)
-        for e in self._layout.edges:
-            self._draw_edge(e, theme)
+        # 0. Dezente Hintergrund-Ornamente (nur ohne eigenes Hintergrundbild)
+        if not self.bg_image:
+            self._draw_canvas_artwork(theme, self._layout.width, self._layout.height)
 
-        # 2. Personen-Karten (mit allen 5 card_style-Varianten)
+        # 1. Verbindungslinien (geschwungene Bézier-Kurven oder orthogonal + Pill-Badges)
+        use_curved = theme.get("connector_style", "orthogonal") == "curved" or self.layout_style_key == "radial"
+        consumed_edges: set[int] = set()
+        if use_curved and self._layout.edges:
+            curved_groups, consumed_edges = self._group_curved_edges(self._layout.edges)
+            for x1, y1, cx1, cy1, cx2, cy2, x2, y2, src_edge in curved_groups:
+                self._draw_curved_connector(x1, y1, cx1, cy1, cx2, cy2, x2, y2, src_edge, theme)
+
+        for idx, e in enumerate(self._layout.edges):
+            if idx in consumed_edges:
+                continue
+            self._draw_edge(e, theme, curved=use_curved)
+
+        # 2. Personen-Karten (abgerundet, mit Monogramm-Avatar & allen 5 card_style-Varianten)
         for n in self._layout.nodes:
             self._draw_person(sub, n, theme)
 
@@ -3042,14 +3673,14 @@ class StammbaumApp(tk.Tk):
             return theme.get("couple_married", theme["accent"])
         return theme["line"]
 
-    def _draw_edge(self, e, theme: dict) -> None:
+    def _draw_edge(self, e, theme: dict, curved: bool = False) -> None:
         style = getattr(e, "style", "solid") or "solid"
         color = self._edge_color(e, theme)
         lw = 2.4 if e.kind == "couple" else (2.0 if e.kind == "twin" else 1.8)
+        dx = e.x2 - e.x1
+        dy = e.y2 - e.y1
 
         if style == "double":
-            dx = e.x2 - e.x1
-            dy = e.y2 - e.y1
             length = math.hypot(dx, dy)
             if length > 0.01:
                 off = 2.2
@@ -3066,8 +3697,26 @@ class StammbaumApp(tk.Tk):
                 )
             else:
                 self.canvas.create_line(e.x1, e.y1, e.x2, e.y2, fill=color, width=lw, tags=("tree",))
+        elif curved and e.kind != "couple" and abs(dx) > 4.0 and abs(dy) > 4.0:
+            kwargs: dict = {
+                "fill": color,
+                "width": lw,
+                "smooth": True,
+                "splinesteps": 20,
+                "tags": ("tree",),
+            }
+            if style == "dashed":
+                kwargs["dash"] = (6, 4)
+            elif style == "dotted":
+                kwargs["dash"] = (2, 3)
+            if abs(dy) >= abs(dx):
+                my = (e.y1 + e.y2) / 2.0
+                self.canvas.create_line(e.x1, e.y1, e.x1, my, e.x2, my, e.x2, e.y2, **kwargs)
+            else:
+                mx = (e.x1 + e.x2) / 2.0
+                self.canvas.create_line(e.x1, e.y1, mx, e.y1, mx, e.y2, e.x2, e.y2, **kwargs)
         else:
-            kwargs: dict = {"fill": color, "width": lw, "tags": ("tree",)}
+            kwargs = {"fill": color, "width": lw, "tags": ("tree",)}
             if style == "dashed":
                 kwargs["dash"] = (6, 4)
             elif style == "dotted":
@@ -3087,17 +3736,7 @@ class StammbaumApp(tk.Tk):
                 txt_fill = color if e.kind == "couple" else theme["subtext"]
                 font_spec = (UI_FONT, 8, "bold") if e.kind == "couple" else (UI_FONT, 7)
 
-            pill_w = max(24.0, len(e.label) * 6.4 + 12.0)
-            pill_h = 16.0
-            pill_fill = theme.get("box_fill", "#ffffff")
-            self.canvas.create_rectangle(
-                mx - pill_w / 2.0, my - pill_h / 2.0,
-                mx + pill_w / 2.0, my + pill_h / 2.0,
-                fill=pill_fill, outline=pill_outline, width=1.1, tags=("tree",),
-            )
-            self.canvas.create_text(
-                mx, my, text=e.label, fill=txt_fill, font=font_spec, tags=("tree",),
-            )
+            self._draw_edge_pill(mx, my, e.label, pill_outline, txt_fill, font_spec, theme)
 
     def _draw_legend(self, theme: dict) -> None:
         if not hasattr(self, "legend_canvas") or not self.legend_canvas.winfo_exists():
@@ -3152,6 +3791,7 @@ class StammbaumApp(tk.Tk):
         tags = ("tree", ptag)
 
         card_style = theme.get("card_style", "classic")
+        card_r = float(theme.get("card_radius", 8.0))
         fill = theme.get(p.gender, theme["diverse"]) if p.gender in ("m", "f") else theme["diverse"]
         bar_key = {"m": "male_bar", "f": "female_bar"}.get(p.gender, "diverse_bar")
         bar_color = theme.get(bar_key, theme["accent"])
@@ -3160,96 +3800,97 @@ class StammbaumApp(tk.Tk):
         outline = theme["accent"] if selected else theme["box_outline"]
         lw = 3.0 if selected else 1.5
 
-        # Schatten
+        # Weicher Schatten (abgerundet passend zur Karte)
         shadow = theme.get("box_shadow")
         if shadow:
             sh_off = 4 if card_style in ("modern", "ornate") else 3
-            self.canvas.create_rectangle(
+            self._create_rounded_rect(
                 left + sh_off, top + sh_off, right + sh_off, bottom + sh_off,
-                fill=shadow, outline="", tags=tags,
+                card_r, fill=shadow, outline="", tags=tags,
             )
 
-        # Kartenkörper je nach card_style
+        # Kartenkörper je nach card_style (mit weichen Ecken)
         content_left = left + 8
         content_top_shift = 0.0
 
         if card_style == "modern":
-            self.canvas.create_rectangle(
-                left, top, right, bottom, fill=fill, outline=outline, width=lw, tags=tags
+            self._create_rounded_rect(
+                left, top, right, bottom, card_r, fill=fill, outline=outline, width=lw, tags=tags
             )
-            # Kräftiger oberer Farbstreifen
-            self.canvas.create_rectangle(
-                left + 1, top + 1, right - 1, top + 6, fill=bar_color, outline="", tags=tags
+            # Oberer Farbstreifen (leicht eingerückt, damit runde Ecken sauber bleiben)
+            inset = max(4.0, card_r * 0.55)
+            self._create_rounded_rect(
+                left + inset, top + 2, right - inset, top + 7, 2.5,
+                fill=bar_color, outline="", tags=tags,
             )
             content_left = left + 8
             content_top_shift = 3.0
         elif card_style == "double_border":
-            self.canvas.create_rectangle(
-                left, top, right, bottom, fill=fill, outline=outline, width=lw, tags=tags
+            self._create_rounded_rect(
+                left, top, right, bottom, card_r, fill=fill, outline=outline, width=lw, tags=tags
             )
-            # Innerer Zierrahmen
-            self.canvas.create_rectangle(
-                left + 4, top + 4, right - 4, bottom - 4,
+            self._create_rounded_rect(
+                left + 4, top + 4, right - 4, bottom - 4, max(0.0, card_r - 3.0),
                 fill="", outline=theme["accent"], width=1.0, tags=tags,
             )
-            self.canvas.create_rectangle(
-                left + 5, top + 5, left + 9, bottom - 5, fill=bar_color, outline="", tags=tags
+            self._create_rounded_rect(
+                left + 6, top + 8, left + 10, bottom - 8, 2.0,
+                fill=bar_color, outline="", tags=tags,
             )
-            content_left = left + 13
+            content_left = left + 14
         elif card_style == "banner":
-            self.canvas.create_rectangle(
-                left, top, right, bottom, fill=fill, outline=outline, width=lw, tags=tags
+            self._create_rounded_rect(
+                left, top, right, bottom, card_r, fill=fill, outline=outline, width=lw, tags=tags
             )
-            # Oberes Banner mit Header-Tönung + Akzentlinie
-            self.canvas.create_rectangle(
-                left + 1, top + 1, right - 1, top + 14, fill=header_bg, outline="", tags=tags
+            inset = max(4.0, card_r * 0.5)
+            self._create_rounded_rect(
+                left + inset, top + 2, right - inset, top + 13, 4.0,
+                fill=header_bg, outline="", tags=tags,
             )
-            self.canvas.create_rectangle(
-                left + 1, top + 1, right - 1, top + 4, fill=bar_color, outline="", tags=tags
+            self._create_rounded_rect(
+                left + inset + 2, top + 2, right - inset - 2, top + 6, 2.0,
+                fill=bar_color, outline="", tags=tags,
             )
             self.canvas.create_line(
-                left + 1, top + 14, right - 1, top + 14, fill=bar_color, width=1.0, tags=tags
+                left + inset, top + 14, right - inset, top + 14, fill=bar_color, width=1.0, tags=tags
             )
             content_left = left + 8
             content_top_shift = 6.0
         elif card_style == "ornate":
-            self.canvas.create_rectangle(
-                left, top, right, bottom, fill=fill, outline=outline, width=lw, tags=tags
+            self._create_rounded_rect(
+                left, top, right, bottom, card_r, fill=fill, outline=outline, width=lw, tags=tags
             )
-            # Subtile Kopfzeilen-Tönung
-            self.canvas.create_rectangle(
-                left + 4, top + 4, right - 4, top + 16, fill=header_bg, outline="", tags=tags
-            )
-            # Doppelter Zierrahmen
-            self.canvas.create_rectangle(
-                left + 4, top + 4, right - 4, bottom - 4,
+            self._create_rounded_rect(
+                left + 4, top + 4, right - 4, bottom - 4, max(0.0, card_r - 3.0),
                 fill="", outline=theme["box_outline"], width=1.0, tags=tags,
             )
-            # Vier Eck-Ornamente
-            c_sz = 6
+            c_sz = 5
             acc = theme["accent"]
-            for cx, cy in (
-                (left + 4, top + 4),
-                (right - 4 - c_sz, top + 4),
-                (left + 4, bottom - 4 - c_sz),
-                (right - 4 - c_sz, bottom - 4 - c_sz),
+            for cx, cy_c in (
+                (left + 5, top + 5),
+                (right - 5 - c_sz, top + 5),
+                (left + 5, bottom - 5 - c_sz),
+                (right - 5 - c_sz, bottom - 5 - c_sz),
             ):
-                self.canvas.create_rectangle(
-                    cx, cy, cx + c_sz, cy + c_sz, fill=acc, outline="", tags=tags
+                self.canvas.create_oval(
+                    cx, cy_c, cx + c_sz, cy_c + c_sz, fill=acc, outline="", tags=tags
                 )
             content_left = left + 12
         else:  # "classic"
-            self.canvas.create_rectangle(
-                left, top, right, bottom, fill=fill, outline=outline, width=lw, tags=tags
+            self._create_rounded_rect(
+                left, top, right, bottom, card_r, fill=fill, outline=outline, width=lw, tags=tags
             )
-            self.canvas.create_rectangle(
-                left + 1, top + 1, left + 6, bottom - 1, fill=bar_color, outline="", tags=tags
+            v_inset = max(5.0, card_r * 0.6)
+            self._create_rounded_rect(
+                left + 3, top + v_inset, left + 8, bottom - v_inset, 2.5,
+                fill=bar_color, outline="", tags=tags,
             )
-            content_left = left + 14
+            content_left = left + 13
 
-        # Foto-Thumbnail
+        # Foto-Thumbnail ODER charmanter runder Pastell-Monogramm-Avatar
         text_left = content_left
         cy = y + content_top_shift
+        photo_drawn = False
         if p.photo and os.path.isfile(p.photo):
             img = _load_tk_image(p.photo, 44, 44)
             if img is not None:
@@ -3257,6 +3898,21 @@ class StammbaumApp(tk.Tk):
                 px = content_left + 21
                 self.canvas.create_image(px, cy, image=img, tags=tags)
                 text_left = content_left + 46
+                photo_drawn = True
+
+        if not photo_drawn:
+            av_r = 16.0
+            av_cx = content_left + av_r + 2.0
+            av_fill = theme.get("box_fill", "#ffffff") if not theme.get("is_dark") else header_bg
+            self.canvas.create_oval(
+                av_cx - av_r, cy - av_r, av_cx + av_r, cy + av_r,
+                fill=av_fill, outline=bar_color, width=1.8, tags=tags,
+            )
+            self.canvas.create_text(
+                av_cx, cy, text=self._person_initials(p),
+                fill=bar_color, font=(UI_FONT, 9, "bold"), tags=tags,
+            )
+            text_left = content_left + av_r * 2.0 + 7.0
 
         text_w = max(right - 8 - text_left, 40)
         text_cx = text_left + text_w / 2

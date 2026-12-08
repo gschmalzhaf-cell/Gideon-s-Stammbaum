@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 RELATION_VISUALS = {
     "married": {
         "label_de": "Verheiratet",
@@ -47,6 +49,62 @@ RELATION_VISUALS = {
     },
 }
 
+ARTWORK_STYLES: list[str] = [
+    "botanical",
+    "watercolor",
+    "floral",
+    "vintage",
+    "celestial",
+    "minimal",
+]
+
+LAYOUT_STYLES: dict[str, str] = {
+    "classic": "Klassisch (oben → unten)",
+    "tree_up": "Lebensbaum (Wurzeln unten → Krone oben)",
+    "horizontal": "Kompakt quer (links → rechts, ideal für Hochformat)",
+    "radial": "Fächer / Kreis-Stammbaum",
+}
+
+LAYOUT_STYLES_EN: dict[str, str] = {
+    "classic": "Classic (top → bottom)",
+    "tree_up": "Tree of Life (roots bottom → crown top)",
+    "horizontal": "Compact Horizontal (left → right, ideal for portrait)",
+    "radial": "Fan / Radial Family Tree",
+}
+
+_VALID_CARD_STYLES = {"classic", "modern", "double_border", "banner", "ornate"}
+_VALID_CONNECTOR_STYLES = {"curved", "orthogonal"}
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_COLOR_KEYS = {
+    "bg",
+    "box_fill",
+    "box_outline",
+    "box_shadow",
+    "text",
+    "subtext",
+    "line",
+    "accent",
+    "male",
+    "female",
+    "diverse",
+    "male_bar",
+    "female_bar",
+    "diverse_bar",
+    "couple_married",
+    "couple_unmarried",
+    "couple_divorced",
+    "header_bg",
+    "ornament_color",
+    "ui_bg",
+    "ui_surface",
+    "ui_surface_alt",
+    "ui_border",
+    "ui_text",
+    "ui_muted",
+    "ui_accent",
+    "ui_accent_fg",
+}
+
 THEMES = {
     "Klassisch": {
         "bg": "#f7f3e9",
@@ -77,6 +135,12 @@ THEMES = {
         "ui_muted": "#6b6050",
         "ui_accent": "#9c7943",
         "ui_accent_fg": "#ffffff",
+        "artwork": "vintage",
+        "connector_style": "curved",
+        "card_radius": 8.0,
+        "ornament_color": "#dfd4bc",
+        "motto": "",
+        "monogram": "",
     },
     "Modern": {
         "bg": "#1e2430",
@@ -107,6 +171,12 @@ THEMES = {
         "ui_muted": "#9fb0c3",
         "ui_accent": "#4fc3f7",
         "ui_accent_fg": "#0f1722",
+        "artwork": "minimal",
+        "connector_style": "orthogonal",
+        "card_radius": 5.0,
+        "ornament_color": "#34455e",
+        "motto": "",
+        "monogram": "",
     },
     "Natur": {
         "bg": "#eef5e8",
@@ -137,6 +207,12 @@ THEMES = {
         "ui_muted": "#566b4c",
         "ui_accent": "#4a7349",
         "ui_accent_fg": "#ffffff",
+        "artwork": "botanical",
+        "connector_style": "curved",
+        "card_radius": 11.0,
+        "ornament_color": "#c6d9bc",
+        "motto": "",
+        "monogram": "",
     },
     "Elegant": {
         "bg": "#faf7f2",
@@ -167,6 +243,12 @@ THEMES = {
         "ui_muted": "#7a6b5a",
         "ui_accent": "#8c5e34",
         "ui_accent_fg": "#ffffff",
+        "artwork": "vintage",
+        "connector_style": "curved",
+        "card_radius": 8.0,
+        "ornament_color": "#e3d7c6",
+        "motto": "",
+        "monogram": "",
     },
     "Pergament": {
         "bg": "#efe3c8",
@@ -197,6 +279,12 @@ THEMES = {
         "ui_muted": "#694e34",
         "ui_accent": "#9c441c",
         "ui_accent_fg": "#ffffff",
+        "artwork": "vintage",
+        "connector_style": "curved",
+        "card_radius": 7.0,
+        "ornament_color": "#d9c49e",
+        "motto": "",
+        "monogram": "",
     },
     "Ozean": {
         "bg": "#eef4f8",
@@ -227,6 +315,12 @@ THEMES = {
         "ui_muted": "#4b697c",
         "ui_accent": "#0077b6",
         "ui_accent_fg": "#ffffff",
+        "artwork": "watercolor",
+        "connector_style": "curved",
+        "card_radius": 11.0,
+        "ornament_color": "#c7e0ed",
+        "motto": "",
+        "monogram": "",
     },
     "Königlich": {
         "bg": "#f6f1e7",
@@ -257,6 +351,12 @@ THEMES = {
         "ui_muted": "#5c5360",
         "ui_accent": "#7a1f3d",
         "ui_accent_fg": "#ffffff",
+        "artwork": "vintage",
+        "connector_style": "curved",
+        "card_radius": 7.0,
+        "ornament_color": "#decba8",
+        "motto": "",
+        "monogram": "",
     },
     "Aquarell": {
         "bg": "#f9f6fb",
@@ -287,6 +387,12 @@ THEMES = {
         "ui_muted": "#6f647d",
         "ui_accent": "#8b6bb0",
         "ui_accent_fg": "#ffffff",
+        "artwork": "watercolor",
+        "connector_style": "curved",
+        "card_radius": 12.0,
+        "ornament_color": "#e2d4ef",
+        "motto": "",
+        "monogram": "",
     },
     "Nachthimmel": {
         "bg": "#111629",
@@ -317,6 +423,12 @@ THEMES = {
         "ui_muted": "#a6b1cc",
         "ui_accent": "#e6c665",
         "ui_accent_fg": "#111629",
+        "artwork": "celestial",
+        "connector_style": "curved",
+        "card_radius": 9.0,
+        "ornament_color": "#2a355c",
+        "motto": "",
+        "monogram": "",
     },
     "Kirschblüte": {
         "bg": "#fdf2f5",
@@ -347,6 +459,12 @@ THEMES = {
         "ui_muted": "#6b555b",
         "ui_accent": "#c83e5b",
         "ui_accent_fg": "#ffffff",
+        "artwork": "floral",
+        "connector_style": "curved",
+        "card_radius": 12.0,
+        "ornament_color": "#f5cad6",
+        "motto": "",
+        "monogram": "",
     },
     "Bauhaus": {
         "bg": "#fafafa",
@@ -377,6 +495,12 @@ THEMES = {
         "ui_muted": "#555555",
         "ui_accent": "#d9381e",
         "ui_accent_fg": "#ffffff",
+        "artwork": "minimal",
+        "connector_style": "orthogonal",
+        "card_radius": 3.0,
+        "ornament_color": "#e5e5e5",
+        "motto": "",
+        "monogram": "",
     },
     "Antik-Urkunde": {
         "bg": "#e8dab8",
@@ -407,6 +531,84 @@ THEMES = {
         "ui_muted": "#63492c",
         "ui_accent": "#8c5e28",
         "ui_accent_fg": "#ffffff",
+        "artwork": "vintage",
+        "connector_style": "orthogonal",
+        "card_radius": 4.0,
+        "ornament_color": "#d4c094",
+        "motto": "",
+        "monogram": "",
+    },
+    "Lebensbaum": {
+        "bg": "#f8f4ea",
+        "box_fill": "#fffdf8",
+        "box_outline": "#5c7a56",
+        "box_shadow": "#dde2d2",
+        "text": "#263322",
+        "subtext": "#5d6e58",
+        "line": "#728f67",
+        "accent": "#c48b47",
+        "male": "#dfebd8",
+        "female": "#f7e6d6",
+        "diverse": "#eae5f2",
+        "male_bar": "#587d52",
+        "female_bar": "#c47d52",
+        "diverse_bar": "#7f6c96",
+        "card_style": "banner",
+        "couple_married": "#c48b47",
+        "couple_unmarried": "#587d52",
+        "couple_divorced": "#b0584d",
+        "header_bg": "#ece6d6",
+        "is_dark": False,
+        "ui_bg": "#f0ebde",
+        "ui_surface": "#fcfaf3",
+        "ui_surface_alt": "#e4decb",
+        "ui_border": "#c9c4b0",
+        "ui_text": "#243020",
+        "ui_muted": "#5a6b55",
+        "ui_accent": "#587d52",
+        "ui_accent_fg": "#ffffff",
+        "artwork": "botanical",
+        "connector_style": "curved",
+        "card_radius": 12.0,
+        "ornament_color": "#c5d7bd",
+        "motto": "",
+        "monogram": "",
+    },
+    "Familienfest": {
+        "bg": "#fffaf0",
+        "box_fill": "#ffffff",
+        "box_outline": "#d97c65",
+        "box_shadow": "#f0dfd1",
+        "text": "#2f2926",
+        "subtext": "#756861",
+        "line": "#5da298",
+        "accent": "#e57a5e",
+        "male": "#d9f0ec",
+        "female": "#fde3db",
+        "diverse": "#fdf2cc",
+        "male_bar": "#3f968b",
+        "female_bar": "#e57a5e",
+        "diverse_bar": "#d9a63a",
+        "card_style": "modern",
+        "couple_married": "#e57a5e",
+        "couple_unmarried": "#3f968b",
+        "couple_divorced": "#c2555a",
+        "header_bg": "#faeedb",
+        "is_dark": False,
+        "ui_bg": "#faf2e4",
+        "ui_surface": "#fffdf9",
+        "ui_surface_alt": "#f3e5cf",
+        "ui_border": "#e3ccb3",
+        "ui_text": "#2f2926",
+        "ui_muted": "#756861",
+        "ui_accent": "#e06d50",
+        "ui_accent_fg": "#ffffff",
+        "artwork": "watercolor",
+        "connector_style": "curved",
+        "card_radius": 13.0,
+        "ornament_color": "#f7d6c4",
+        "motto": "",
+        "monogram": "",
     },
 }
 
@@ -415,6 +617,74 @@ DEFAULT_THEME = "Klassisch"
 
 def get_theme(name: str) -> dict:
     return THEMES.get(name, THEMES[DEFAULT_THEME])
+
+
+def _select_base_theme(spec: dict) -> dict:
+    base_name = spec.get("base_theme")
+    if isinstance(base_name, str) and base_name in THEMES:
+        return THEMES[base_name]
+    if spec.get("is_dark") is True:
+        if spec.get("artwork") == "minimal":
+            return THEMES["Modern"]
+        return THEMES["Nachthimmel"]
+    artwork_defaults = {
+        "botanical": "Lebensbaum",
+        "watercolor": "Familienfest",
+        "floral": "Kirschblüte",
+        "vintage": "Klassisch",
+        "celestial": "Nachthimmel",
+        "minimal": "Bauhaus",
+    }
+    artwork = spec.get("artwork")
+    if isinstance(artwork, str) and artwork in artwork_defaults:
+        return THEMES[artwork_defaults[artwork]]
+    return THEMES[DEFAULT_THEME]
+
+
+def register_custom_theme(name: str, spec: dict) -> str:
+    """Registriert ein benutzerdefiniertes Theme sicher in THEMES.
+
+    Fehlende Farb-, Karten- oder UI-Chrome-Schlüssel werden automatisch aus einem
+    passenden Basis-Theme ergänzt und Farbwerte auf gültiges ``#rrggbb``-Format
+    geprüft. Gibt den registrierten Theme-Namen zurück.
+    """
+    clean_name = str(name).strip() if name is not None else ""
+    if not clean_name:
+        clean_name = "Benutzerdefiniert"
+    raw = spec if isinstance(spec, dict) else {}
+    merged = dict(_select_base_theme(raw))
+
+    for key, val in raw.items():
+        if key == "base_theme":
+            continue
+        if key in _COLOR_KEYS:
+            if isinstance(val, str) and _HEX_COLOR_RE.match(val.strip()):
+                merged[key] = val.strip().lower()
+        elif key == "is_dark":
+            if isinstance(val, bool):
+                merged[key] = val
+        elif key == "artwork":
+            if isinstance(val, str) and val.strip() in ARTWORK_STYLES:
+                merged[key] = val.strip()
+        elif key == "connector_style":
+            if isinstance(val, str) and val.strip() in _VALID_CONNECTOR_STYLES:
+                merged[key] = val.strip()
+        elif key == "card_style":
+            if isinstance(val, str) and val.strip() in _VALID_CARD_STYLES:
+                merged[key] = val.strip()
+        elif key == "card_radius":
+            try:
+                radius = float(val)
+                merged[key] = max(0.0, min(24.0, radius))
+            except (TypeError, ValueError):
+                pass
+        elif key in ("motto", "monogram"):
+            if val is not None:
+                merged[key] = str(val).strip()
+
+    THEMES[clean_name] = merged
+    return clean_name
+
 
 
 # Seitenformate in PDF-Punkten (1 pt = 1/72 Zoll)

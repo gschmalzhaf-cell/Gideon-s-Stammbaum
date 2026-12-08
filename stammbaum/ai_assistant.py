@@ -7,6 +7,7 @@ Unterstützt Mistral AI, Google Gemini sowie Antigravity / OpenAI-kompatible End
 from __future__ import annotations
 
 import base64
+import hashlib
 import html
 import json
 import mimetypes
@@ -16,13 +17,14 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 from .model import EVENT_KINDS, GENDER_LABELS, Event, Family, FamilyTree, Person, date_sort_key
-from .themes import DEFAULT_THEME, get_theme
+from .themes import ARTWORK_STYLES, DEFAULT_THEME, LAYOUT_STYLES, THEMES, get_theme
 
 # ---------------------------------------------------------------------------
 # Provider-Konfiguration
@@ -1982,3 +1984,614 @@ def generate_chronicle_html(
 
     out_path.write_text(doc_html, encoding="utf-8")
     return out_path
+
+
+# ---------------------------------------------------------------------------
+# Feature D: KI-Design-Studio (personalisierte Stammbaum-Gestaltung)
+# ---------------------------------------------------------------------------
+
+_DESIGN_VALID_CARD_STYLES = {"classic", "modern", "double_border", "banner", "ornate"}
+_DESIGN_VALID_CONNECTOR_STYLES = {"curved", "orthogonal"}
+_DESIGN_VALID_LAYOUT_STYLES = set(LAYOUT_STYLES.keys())
+_DESIGN_COLOR_KEYS = {
+    "bg",
+    "box_fill",
+    "box_outline",
+    "box_shadow",
+    "text",
+    "subtext",
+    "line",
+    "accent",
+    "male",
+    "female",
+    "diverse",
+    "male_bar",
+    "female_bar",
+    "diverse_bar",
+    "couple_married",
+    "couple_unmarried",
+    "couple_divorced",
+    "header_bg",
+    "ornament_color",
+    "ui_bg",
+    "ui_surface",
+    "ui_surface_alt",
+    "ui_border",
+    "ui_text",
+    "ui_muted",
+    "ui_accent",
+    "ui_accent_fg",
+}
+
+
+def _normalize_hex_color(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if raw.startswith("#"):
+        raw = raw[1:]
+    if len(raw) == 3 and re.fullmatch(r"[0-9a-fA-F]{3}", raw):
+        raw = "".join(ch * 2 for ch in raw)
+    if len(raw) == 6 and re.fullmatch(r"[0-9a-fA-F]{6}", raw):
+        return f"#{raw.lower()}"
+    return None
+
+
+def _clean_monogram(value: Any, fallback: str = "FS") -> str:
+    if isinstance(value, str):
+        letters = "".join(ch for ch in value.strip().upper() if ch.isalpha())
+        if letters:
+            return letters[:2]
+    return fallback
+
+
+def _inspect_tree_for_design(tree: FamilyTree) -> dict[str, Any]:
+    surname_counts: Counter[str] = Counter()
+    given_names: list[str] = []
+    place_counts: Counter[str] = Counter()
+    years: list[int] = []
+
+    for p in tree.persons.values():
+        eff = p.effective_surname().strip()
+        if eff:
+            surname_counts[eff] += 1
+        elif p.birth_name.strip():
+            surname_counts[p.birth_name.strip()] += 1
+        if p.given_names.strip() and p.given_names.strip() not in given_names:
+            given_names.append(p.given_names.strip())
+        for place in (p.birth_place, p.death_place):
+            pl = place.strip()
+            if pl:
+                place_counts[pl] += 1
+        for dstr in (p.birth_date, p.death_date):
+            for match in re.findall(r"\b(1[0-9]{3}|20[0-9]{2})\b", dstr or ""):
+                years.append(int(match))
+
+    top_surnames = [name for name, _ in surname_counts.most_common(3)]
+    primary_surname = top_surnames[0] if top_surnames else ""
+    top_places = [pl for pl, _ in place_counts.most_common(4)]
+    generations = _estimate_generations(tree) if tree.persons else 1
+
+    root_person: Person | None = None
+    for rid in tree.root_ids:
+        if rid in tree.persons:
+            root_person = tree.persons[rid]
+            break
+    if root_person is None and tree.persons:
+        root_person = next(iter(tree.persons.values()))
+
+    primary_given = root_person.given_names.strip() if root_person else (given_names[0] if given_names else "")
+    monogram = "FS"
+    if primary_given and primary_surname:
+        monogram = _clean_monogram(primary_given[0] + primary_surname[0], "FS")
+    elif primary_surname:
+        monogram = _clean_monogram(primary_surname[:1], "F")
+    elif primary_given:
+        monogram = _clean_monogram(primary_given[:2], "FS")
+
+    year_span = ""
+    if years:
+        lo, hi = min(years), max(years)
+        year_span = f"{lo}–{hi}" if lo != hi else str(lo)
+
+    return {
+        "title": (getattr(tree, "title", "") or "").strip(),
+        "person_count": len(tree.persons),
+        "family_count": len(tree.families),
+        "generations": generations,
+        "top_surnames": top_surnames,
+        "primary_surname": primary_surname,
+        "sample_given_names": given_names[:6],
+        "primary_given": primary_given,
+        "top_places": top_places,
+        "year_span": year_span,
+        "monogram": monogram,
+    }
+
+
+_OFFLINE_MOTIF_RULES: list[dict[str, Any]] = [
+    {
+        "id": "botanical",
+        "keywords": (
+            "wald", "baum", "grün", "gruen", "berg", "holz", "eich", "tann", "ficht",
+            "buche", "birke", "moos", "feld", "wiese", "garten", "kraut", "botan",
+            "natur", "forst", "hain", "tal", "acker", "weide", "salbei", "blatt", "lebensbaum",
+        ),
+        "style_label": "Botanik",
+        "base_theme": "Lebensbaum",
+        "artwork": "botanical",
+        "connector_style": "curved",
+        "layout_style": "tree_up",
+        "card_style": "banner",
+        "card_radius": 12.0,
+        "motto_tpl": "Wurzeln & Flügel – {family}",
+        "palette_overrides": {},
+        "reason_motif": "die naturverbundene Klangfarbe ({trigger}) inspiriert einen warmen Lebensbaum in Creme- und Salbeitönen mit organisch geschwungenen Ästen",
+    },
+    {
+        "id": "floral",
+        "keywords": (
+            "rose", "blume", "blüt", "bluet", "linde", "lilie", "veilchen", "kirsch",
+            "flieder", "tulpe", "nelke", "mohn", "kranz", "frühling", "fruehling",
+            "floral", "romant", "rosa", "blossom", "gartenblüt",
+        ),
+        "style_label": "Blütenzauber",
+        "base_theme": "Kirschblüte",
+        "artwork": "floral",
+        "connector_style": "curved",
+        "layout_style": "tree_up",
+        "card_style": "banner",
+        "card_radius": 12.0,
+        "motto_tpl": "In voller Blüte durch die Generationen – {family}",
+        "palette_overrides": {},
+        "reason_motif": "die florale Anmutung ({trigger}) lädt zu zarten Blütenakzenten, sanften Rosétönen und weich gerundeten Karten ein",
+    },
+    {
+        "id": "ocean_watercolor",
+        "keywords": (
+            "meer", "see", "bach", "fluss", "strom", "welle", "küste", "kueste",
+            "hafen", "fischer", "wasser", "rhein", "elbe", "donau", "bodensee",
+            "nordsee", "ostsee", "ozean", "blau", "aquarell", "maritim", "frisch",
+        ),
+        "style_label": "Aquarell & Wasser",
+        "base_theme": "Ozean",
+        "artwork": "watercolor",
+        "connector_style": "curved",
+        "layout_style": "classic",
+        "card_style": "modern",
+        "card_radius": 12.0,
+        "motto_tpl": "Wie ein Fluss durch die Zeiten – {family}",
+        "palette_overrides": {
+            "ornament_color": "#cde4f0",
+        },
+        "reason_motif": "der Bezug zu Wasser und Weite ({trigger}) passt ideal zu luftigen Aquarell-Lasuren in Meerblau und Türkis",
+    },
+    {
+        "id": "royal_vintage",
+        "keywords": (
+            "könig", "koenig", "kaiser", "ritter", "gold", "krone", "burg", "schloss",
+            "graf", "fürst", "fuerst", "herzog", "adel", "vogt", "schmied", "müller",
+            "mueller", "meister", "chronik", "antik", "vintage", "klassisch", "edel",
+            "pergament", "wappen", "tradition",
+        ),
+        "style_label": "Chronik & Gold",
+        "base_theme": "Königlich",
+        "artwork": "vintage",
+        "connector_style": "curved",
+        "layout_style": "classic",
+        "card_style": "ornate",
+        "card_radius": 8.0,
+        "motto_tpl": "Tradition, Würde & Beständigkeit – {family}",
+        "palette_overrides": {},
+        "reason_motif": "der traditionsreiche Klang ({trigger}) verlangt nach edlem Pergament-Ton, Goldakzenten und einer klassischen Chronik-Rahmung",
+    },
+    {
+        "id": "celestial",
+        "keywords": (
+            "stern", "nacht", "licht", "mond", "sonne", "himmel", "strahl", "glanz",
+            "funk", "leucht", "dunkel", "kosmos", "galax", "celestial", "magisch",
+        ),
+        "style_label": "Sternenhimmel",
+        "base_theme": "Nachthimmel",
+        "artwork": "celestial",
+        "connector_style": "curved",
+        "layout_style": "radial",
+        "card_style": "double_border",
+        "card_radius": 10.0,
+        "motto_tpl": "Unter einem Stern vereint – {family}",
+        "palette_overrides": {},
+        "reason_motif": "das himmlische Motiv ({trigger}) wird als tiefblauer Sternenhimmel mit feinen Goldlinien und Fächer-Komposition umgesetzt",
+    },
+    {
+        "id": "minimal",
+        "keywords": (
+            "modern", "minimal", "bauhaus", "klar", "schlicht", "nordisch", "scandi",
+            "architekt", "geometr", "clean", "purist",
+        ),
+        "style_label": "Editorial Minimal",
+        "base_theme": "Bauhaus",
+        "artwork": "minimal",
+        "connector_style": "orthogonal",
+        "layout_style": "horizontal",
+        "card_style": "modern",
+        "card_radius": 4.0,
+        "motto_tpl": "Klarheit über Generationen – {family}",
+        "palette_overrides": {},
+        "reason_motif": "der Wunsch nach Klarheit ({trigger}) spricht für ein modernes Editorial-Layout mit präzisen Linien und kompakter Quer-Anordnung",
+    },
+    {
+        "id": "festive_watercolor",
+        "keywords": (
+            "fest", "freude", "bunt", "sonnig", "fröhlich", "froehlich", "verspielt",
+            "kind", "herz", "liebe", "warm", "pastell", "etsy", "canva", "sommer",
+        ),
+        "style_label": "Sonnen-Aquarell",
+        "base_theme": "Familienfest",
+        "artwork": "watercolor",
+        "connector_style": "curved",
+        "layout_style": "tree_up",
+        "card_style": "modern",
+        "card_radius": 13.0,
+        "motto_tpl": "Gemeinsam wachsen & feiern – {family}",
+        "palette_overrides": {},
+        "reason_motif": "die herzliche, lebendige Stimmung ({trigger}) strahlt in warmem Elfenbein mit Koralle, Petrol und Butterblume",
+    },
+]
+
+_CURATED_HASH_PALETTES: list[dict[str, Any]] = [
+    {
+        "style_label": "Botanik-Salbei",
+        "base_theme": "Lebensbaum",
+        "artwork": "botanical",
+        "connector_style": "curved",
+        "layout_style": "tree_up",
+        "card_style": "banner",
+        "card_radius": 12.0,
+        "motto_tpl": "Starke Wurzeln, lebendige Zweige – {family}",
+        "palette_overrides": {
+            "accent": "#c28642",
+            "ornament_color": "#c8dac0",
+        },
+        "reason_motif": "eine handverlesene botanische Komposition in warmem Creme, Salbeigrün und Honiggold hebt die Verbundenheit der Generationen hervor",
+    },
+    {
+        "style_label": "Familien-Aquarell",
+        "base_theme": "Familienfest",
+        "artwork": "watercolor",
+        "connector_style": "curved",
+        "layout_style": "tree_up",
+        "card_style": "modern",
+        "card_radius": 13.0,
+        "motto_tpl": "Verbunden durch Liebe & Erinnerung – {family}",
+        "palette_overrides": {
+            "accent": "#e0765a",
+            "ornament_color": "#f6d7c6",
+        },
+        "reason_motif": "sanfte Aquarell-Lasuren in warmem Elfenbein, Koralle und Petrol sorgen für eine einladende, verspielte Poster-Ästhetik",
+    },
+    {
+        "style_label": "Lavendel-Aquarell",
+        "base_theme": "Aquarell",
+        "artwork": "watercolor",
+        "connector_style": "curved",
+        "layout_style": "classic",
+        "card_style": "modern",
+        "card_radius": 12.0,
+        "motto_tpl": "Jede Geschichte ein eigener Farbton – {family}",
+        "palette_overrides": {
+            "accent": "#d98470",
+            "ornament_color": "#e4d6f2",
+        },
+        "reason_motif": "zarte Lavendel- und Pfirsich-Pastelle verleihen dem Stammbaum eine leichte, künstlerische Handschrift",
+    },
+    {
+        "style_label": "Blüten-Atelier",
+        "base_theme": "Kirschblüte",
+        "artwork": "floral",
+        "connector_style": "curved",
+        "layout_style": "tree_up",
+        "card_style": "banner",
+        "card_radius": 12.0,
+        "motto_tpl": "Aus feinen Wurzeln erwächst Schönheit – {family}",
+        "palette_overrides": {
+            "ornament_color": "#f4cad6",
+        },
+        "reason_motif": "feine Blütenornamente und harmonische Rosé- und Schieferakzente schaffen ein liebevolles Erinnerungsstück",
+    },
+    {
+        "style_label": "Goldene Chronik",
+        "base_theme": "Elegant",
+        "artwork": "vintage",
+        "connector_style": "curved",
+        "layout_style": "classic",
+        "card_style": "double_border",
+        "card_radius": 8.0,
+        "motto_tpl": "Bewahrt für kommende Generationen – {family}",
+        "palette_overrides": {
+            "accent": "#a67542",
+            "ornament_color": "#e6dac7",
+        },
+        "reason_motif": "warme Naturpapiertöne, doppelte Rahmenlinien und sanfte Goldakzente verleihen der Familiengeschichte zeitlose Eleganz",
+    },
+]
+
+
+def _closest_base_theme(artwork: str, is_dark: bool | None = None, base_hint: str = "") -> dict[str, Any]:
+    if base_hint and base_hint in THEMES:
+        return dict(THEMES[base_hint])
+    if is_dark is True:
+        return dict(THEMES["Modern"] if artwork == "minimal" else THEMES["Nachthimmel"])
+    mapping = {
+        "botanical": "Lebensbaum",
+        "watercolor": "Familienfest",
+        "floral": "Kirschblüte",
+        "vintage": "Klassisch",
+        "celestial": "Nachthimmel",
+        "minimal": "Bauhaus",
+    }
+    return dict(THEMES[mapping.get(artwork, DEFAULT_THEME)])
+
+
+def _finalize_design_proposal(
+    raw: dict[str, Any],
+    fallback: dict[str, Any],
+) -> dict[str, Any]:
+    artwork = str(raw.get("artwork") or "").strip().lower()
+    if artwork not in ARTWORK_STYLES:
+        artwork = fallback["artwork"]
+
+    connector_style = str(raw.get("connector_style") or "").strip().lower()
+    if connector_style not in _DESIGN_VALID_CONNECTOR_STYLES:
+        connector_style = fallback["connector_style"]
+
+    layout_style = str(raw.get("layout_style") or "").strip().lower()
+    if layout_style not in _DESIGN_VALID_LAYOUT_STYLES:
+        layout_style = fallback["layout_style"]
+
+    card_style = str(raw.get("card_style") or "").strip().lower()
+    if card_style not in _DESIGN_VALID_CARD_STYLES:
+        card_style = fallback["card_style"]
+
+    try:
+        card_radius = float(raw.get("card_radius", fallback["card_radius"]))
+        card_radius = max(0.0, min(24.0, card_radius))
+    except (TypeError, ValueError):
+        card_radius = float(fallback["card_radius"])
+
+    name = _norm_str(raw.get("name")) or fallback["name"]
+    rationale = _norm_str(raw.get("rationale")) or fallback["rationale"]
+    motto = _norm_str(raw.get("motto")) or fallback["motto"]
+    monogram = _clean_monogram(raw.get("monogram"), fallback["monogram"])
+
+    raw_theme = raw.get("theme")
+    if not isinstance(raw_theme, dict):
+        raw_theme = raw.get("palette") if isinstance(raw.get("palette"), dict) else {}
+
+    is_dark_val = raw_theme.get("is_dark")
+    if not isinstance(is_dark_val, bool):
+        is_dark_val = raw.get("is_dark") if isinstance(raw.get("is_dark"), bool) else None
+
+    base_hint = _norm_str(raw.get("base_theme") or raw_theme.get("base_theme"))
+    theme = _closest_base_theme(artwork, is_dark=is_dark_val, base_hint=base_hint)
+
+    for key in _DESIGN_COLOR_KEYS:
+        norm_hex = _normalize_hex_color(raw_theme.get(key))
+        if norm_hex is None:
+            norm_hex = _normalize_hex_color(raw.get(key))
+        if norm_hex is not None:
+            theme[key] = norm_hex
+
+    if isinstance(is_dark_val, bool):
+        theme["is_dark"] = is_dark_val
+
+    theme["artwork"] = artwork
+    theme["connector_style"] = connector_style
+    theme["card_style"] = card_style
+    theme["card_radius"] = card_radius
+    theme["motto"] = motto
+    theme["monogram"] = monogram
+
+    return {
+        "name": name,
+        "rationale": rationale,
+        "motto": motto,
+        "monogram": monogram,
+        "artwork": artwork,
+        "connector_style": connector_style,
+        "layout_style": layout_style,
+        "card_style": card_style,
+        "card_radius": card_radius,
+        "theme": theme,
+    }
+
+
+def _generate_offline_design(profile: dict[str, Any], mood_prompt: str = "") -> dict[str, Any]:
+    mood_clean = (mood_prompt or "").strip()
+    mood_lower = mood_clean.lower()
+
+    primary_surname = profile["primary_surname"]
+    family_label = f"Familie {primary_surname}" if primary_surname else (profile["title"] or "Unsere Familie")
+
+    # 1. Check explicit mood prompt first, then surnames/places/given names
+    matched_rule: dict[str, Any] | None = None
+    matched_trigger = ""
+
+    if mood_lower:
+        for rule in _OFFLINE_MOTIF_RULES:
+            for kw in rule["keywords"]:
+                if kw in mood_lower:
+                    matched_rule = rule
+                    matched_trigger = mood_clean
+                    break
+            if matched_rule is not None:
+                break
+
+    if matched_rule is None:
+        search_tokens = (
+            [(s, s.lower()) for s in profile["top_surnames"]]
+            + [(pl, pl.lower()) for pl in profile["top_places"]]
+            + [(gn, gn.lower()) for gn in profile["sample_given_names"]]
+        )
+        for rule in _OFFLINE_MOTIF_RULES:
+            for orig, low in search_tokens:
+                if any(kw in low for kw in rule["keywords"]):
+                    matched_rule = rule
+                    matched_trigger = orig
+                    break
+            if matched_rule is not None:
+                break
+
+    if matched_rule is None:
+        seed_text = "|".join(
+            [primary_surname] + profile["top_surnames"] + profile["sample_given_names"][:2] + [profile["title"]]
+        ).strip("|") or "GideonsStammbaum"
+        digest = hashlib.sha256(seed_text.encode("utf-8")).digest()
+        matched_rule = _CURATED_HASH_PALETTES[digest[0] % len(_CURATED_HASH_PALETTES)]
+        matched_trigger = primary_surname or family_label
+
+    layout_style = matched_rule["layout_style"]
+    if mood_lower:
+        if any(k in mood_lower for k in ("quer", "horizontal", "hochformat", "kompakt")):
+            layout_style = "horizontal"
+        elif any(k in mood_lower for k in ("fächer", "faecher", "kreis", "radial")):
+            layout_style = "radial"
+        elif any(k in mood_lower for k in ("lebensbaum", "krone", "wurzeln")):
+            layout_style = "tree_up"
+        elif any(k in mood_lower for k in ("klassisch", "oben nach unten")):
+            layout_style = "classic"
+
+    name = f"{family_label} – {matched_rule['style_label']}"
+    motto = matched_rule["motto_tpl"].format(family=family_label)
+    monogram = profile["monogram"]
+
+    theme = dict(THEMES[matched_rule["base_theme"]])
+    theme.update(matched_rule.get("palette_overrides", {}))
+    theme["artwork"] = matched_rule["artwork"]
+    theme["connector_style"] = matched_rule["connector_style"]
+    theme["card_style"] = matched_rule["card_style"]
+    theme["card_radius"] = float(matched_rule["card_radius"])
+    theme["motto"] = motto
+    theme["monogram"] = monogram
+
+    # Build a rich German rationale mentioning real family details
+    rationale_parts: list[str] = []
+    motif_text = matched_rule["reason_motif"].format(trigger=matched_trigger)
+    rationale_parts.append(f"Für {family_label} wurde der Stil „{matched_rule['style_label']}“ entworfen: {motif_text}.")
+    details: list[str] = []
+    if profile["top_places"]:
+        details.append(f"Orte wie {', '.join(profile['top_places'][:2])}")
+    if profile["generations"] > 1:
+        details.append(f"{profile['generations']} Generationen")
+    if profile["year_span"]:
+        details.append(f"Zeitraum {profile['year_span']}")
+    if details:
+        rationale_parts.append(
+            f"Berücksichtigt wurden {' · '.join(details)} sowie das Familien-Monogramm „{monogram}“."
+        )
+    if mood_clean:
+        rationale_parts.append(f"Deine Stimmungsvorgabe („{mood_clean}“) ist direkt in Farb- und Layoutwahl eingeflossen.")
+
+    return {
+        "name": name,
+        "rationale": " ".join(rationale_parts),
+        "motto": motto,
+        "monogram": monogram,
+        "artwork": matched_rule["artwork"],
+        "connector_style": matched_rule["connector_style"],
+        "layout_style": layout_style,
+        "card_style": matched_rule["card_style"],
+        "card_radius": float(matched_rule["card_radius"]),
+        "theme": theme,
+    }
+
+
+def suggest_ai_design(
+    tree: FamilyTree,
+    config: AIConfig | None = None,
+    mood_prompt: str = "",
+    use_ai: bool = True,
+) -> dict[str, Any]:
+    """Erstellt einen personalisierten Stammbaum-Designvorschlag (KI oder Offline-Kreativgenerator).
+
+    Analysiert häufige Nachnamen, Vornamen, Geburtsorte und Generationenspanne des
+    Stammbaums und liefert ein vollständiges Design-Paket inkl. validierter Theme-Palette
+    (alle Karten- und UI-Chrome-Schlüssel).
+    """
+    profile = _inspect_tree_for_design(tree)
+    offline_proposal = _generate_offline_design(profile, mood_prompt=mood_prompt)
+
+    if not use_ai or config is None or not config.has_api_key():
+        return offline_proposal
+
+    surnames_txt = ", ".join(profile["top_surnames"]) or "unbekannt"
+    givens_txt = ", ".join(profile["sample_given_names"]) or "keine"
+    places_txt = ", ".join(profile["top_places"]) or "keine"
+    mood_txt = (mood_prompt or "").strip() or "Keine spezielle Vorgabe – frei, herzlich und hochwertig gestalten."
+
+    system_prompt = (
+        "Du bist ein preisgekrönter Art Director für hochwertige, verspielte und stilvolle "
+        "Familienstammbaum-Poster (Etsy/Canva-Bestseller-Qualität). "
+        "Antworte AUSSCHLIESSLICH mit einem gültigen JSON-Objekt ohne zusätzlichen Text.\n\n"
+        "Wähle harmonische, gut lesbare Farben im #rrggbb-Format (hoher Kontrast zwischen "
+        "text/subtext und box_fill sowie zwischen ui_text und ui_bg/ui_surface).\n"
+        f"Erlaubte Werte:\n"
+        f"- artwork: {', '.join(ARTWORK_STYLES)}\n"
+        f"- connector_style: curved | orthogonal\n"
+        f"- layout_style: {', '.join(LAYOUT_STYLES.keys())}\n"
+        f"- card_style: classic | modern | double_border | banner | ornate\n"
+        f"- card_radius: Zahl zwischen 2.0 und 16.0\n\n"
+        "Erforderliches JSON-Schema:\n"
+        "{\n"
+        '  "name": "z. B. Familie Schmalzhaf – Botanik",\n'
+        '  "rationale": "2-3 Sätze auf Deutsch, wie Nachname, Vornamen, Orte und Stimmung das Design inspiriert haben",\n'
+        '  "motto": "Kurzes poetisches Familienmotto auf Deutsch",\n'
+        '  "monogram": "1-2 Großbuchstaben",\n'
+        '  "artwork": "botanical",\n'
+        '  "connector_style": "curved",\n'
+        '  "layout_style": "tree_up",\n'
+        '  "card_style": "banner",\n'
+        '  "card_radius": 12.0,\n'
+        '  "theme": {\n'
+        '    "bg": "#f8f4ea", "box_fill": "#fffdf8", "box_outline": "#5c7a56", "box_shadow": "#dde2d2",\n'
+        '    "text": "#263322", "subtext": "#5d6e58", "line": "#728f67", "accent": "#c48b47",\n'
+        '    "male": "#dfebd8", "female": "#f7e6d6", "diverse": "#eae5f2",\n'
+        '    "male_bar": "#587d52", "female_bar": "#c47d52", "diverse_bar": "#7f6c96",\n'
+        '    "couple_married": "#c48b47", "couple_unmarried": "#587d52", "couple_divorced": "#b0584d",\n'
+        '    "header_bg": "#ece6d6", "ornament_color": "#c5d7bd", "is_dark": false,\n'
+        '    "ui_bg": "#f0ebde", "ui_surface": "#fcfaf3", "ui_surface_alt": "#e4decb",\n'
+        '    "ui_border": "#c9c4b0", "ui_text": "#243020", "ui_muted": "#5a6b55",\n'
+        '    "ui_accent": "#587d52", "ui_accent_fg": "#ffffff"\n'
+        "  }\n"
+        "}"
+    )
+
+    user_prompt = (
+        f"Entwirf ein individuelles Stammbaum-Design für diese Familie:\n"
+        f"- Titel: {profile['title'] or 'Familienstammbaum'}\n"
+        f"- Häufigste Nachnamen: {surnames_txt}\n"
+        f"- Vornamen im Baum: {givens_txt}\n"
+        f"- Geburts-/Lebensorte: {places_txt}\n"
+        f"- Personen: {profile['person_count']}, Familien: {profile['family_count']}, "
+        f"Generationen: {profile['generations']}, Zeitraum: {profile['year_span'] or 'unbekannt'}\n"
+        f"- Gewünschte Stimmung / Stilrichtung: {mood_txt}\n"
+    )
+
+    raw_reply = call_llm(
+        config=config,
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        json_mode=True,
+        timeout=45,
+    )
+
+    cleaned = _strip_json_fences(raw_reply)
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        return offline_proposal
+
+    if not isinstance(parsed, dict):
+        return offline_proposal
+
+    return _finalize_design_proposal(parsed, offline_proposal)
+

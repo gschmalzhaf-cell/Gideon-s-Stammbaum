@@ -24,6 +24,7 @@ from stammbaum.ai_assistant import (
     load_ai_config,
     merge_extracted_into_tree,
     save_ai_config,
+    suggest_ai_design,
 )
 from stammbaum.analysis import (
     ANNIVERSARY_NAMES,
@@ -40,7 +41,13 @@ from stammbaum.layout import (
     layout_ancestors,
     layout_descendants,
     layout_for_view,
+    layout_horizontal,
     layout_hourglass,
+    layout_radial,
+    layout_tree_up,
+    recommend_orientation,
+    split_tree_by_generations,
+    split_tree_into_branches,
 )
 from stammbaum.model import (
     CHILD_RELATION_TYPES,
@@ -52,7 +59,16 @@ from stammbaum.model import (
 )
 from stammbaum.pdfexport import PDF, export_svg, export_view
 from stammbaum.stats import compute_statistics, timeline
-from stammbaum.themes import MM_TO_PT, RELATION_VISUALS, THEMES, get_theme
+from stammbaum.themes import (
+    ARTWORK_STYLES,
+    LAYOUT_STYLES,
+    LAYOUT_STYLES_EN,
+    MM_TO_PT,
+    RELATION_VISUALS,
+    THEMES,
+    get_theme,
+    register_custom_theme,
+)
 
 
 def build_sample_tree() -> FamilyTree:
@@ -647,7 +663,9 @@ class TestAnalysis(unittest.TestCase):
 
 class TestVisualEngine(unittest.TestCase):
     def test_twelve_themes_and_relation_visuals(self):
-        self.assertEqual(len(THEMES), 12)
+        self.assertGreaterEqual(len(THEMES), 14)
+        self.assertIn("Lebensbaum", THEMES)
+        self.assertIn("Familienfest", THEMES)
         required_theme_keys = {
             "bg",
             "box_fill",
@@ -660,10 +678,18 @@ class TestVisualEngine(unittest.TestCase):
             "couple_unmarried",
             "couple_divorced",
             "header_bg",
+            "artwork",
+            "connector_style",
+            "card_radius",
+            "ornament_color",
         }
         for name, theme in THEMES.items():
             self.assertTrue(required_theme_keys.issubset(theme.keys()), f"Missing keys in theme {name}")
             self.assertIn(theme["card_style"], {"classic", "modern", "double_border", "banner", "ornate"})
+            self.assertIn(theme["artwork"], ARTWORK_STYLES, f"Invalid artwork in theme {name}")
+            self.assertIn(theme["connector_style"], {"curved", "orthogonal"}, f"Invalid connector_style in {name}")
+            self.assertIsInstance(theme["card_radius"], (int, float), f"Invalid card_radius in {name}")
+            self.assertRegex(theme["ornament_color"], r"^#[0-9a-fA-F]{6}$", f"Invalid ornament_color in {name}")
             self.assertEqual(get_theme(name), theme)
 
         self.assertEqual(set(RELATION_VISUALS.keys()), set(RELATION_TYPES))
@@ -1302,7 +1328,9 @@ class TestV12ExportsAndThemes(unittest.TestCase):
             self.assertIn("Bea", html_text)
 
     def test_all_twelve_themes_have_ui_chrome_keys(self):
-        self.assertEqual(len(THEMES), 12)
+        self.assertGreaterEqual(len(THEMES), 14)
+        self.assertIn("Lebensbaum", THEMES)
+        self.assertIn("Familienfest", THEMES)
         ui_keys = {
             "is_dark",
             "ui_bg",
@@ -1323,6 +1351,441 @@ class TestV12ExportsAndThemes(unittest.TestCase):
             for k in ui_keys - {"is_dark"}:
                 self.assertRegex(theme[k], r"^#[0-9a-fA-F]{6}$", f"Invalid color {k}={theme[k]} in {name}")
         self.assertEqual(dark_themes, {"Modern", "Nachthimmel"})
+
+
+def build_large_four_gen_tree() -> FamilyTree:
+    """Erstellt einen 36-Personen-Stammbaum über 4 Generationen für Layout- & Splitter-Tests."""
+    tree = FamilyTree()
+    # Generation 0 (Wurzelpaar)
+    root_m = tree.add_person(
+        Person(given_names="Heinrich", surname="Waldmann", gender="m", birth_date="10.03.1920", birth_place="Freiburg")
+    )
+    root_f = tree.add_person(
+        Person(given_names="Martha", birth_name="Berger", surname="Waldmann", gender="f", birth_date="14.05.1922", birth_place="Freiburg")
+    )
+    f0 = tree.link_partners(root_m.id, root_f.id, relation_type="married")
+    f0.marriage_date = "12.06.1974"
+    f0.marriage_place = "Freiburg"
+    tree.root_ids = [root_m.id]
+
+    # Generation 1: 4 Kinder mit je einem Partner (8 Personen)
+    g1_specs = [
+        ("Stefan", "m", "1945", "Petra", "f", "married", "04.08.1970"),
+        ("Sabine", "f", "1948", "Klaus", "m", "married", "21.09.1973"),
+        ("Martin", "m", "1951", "Ulrike", "f", "divorced", ""),
+        ("Heike", "f", "1954", "Bernd", "m", "unmarried", ""),
+    ]
+    g1_fams = []
+    for idx, (gn, g, bd, sp_gn, sp_g, rel, mdate) in enumerate(g1_specs):
+        child, _ = tree.add_child(
+            root_m.id,
+            Person(given_names=gn, surname="Waldmann", gender=g, birth_date=bd, birth_place="Freiburg"),
+            fam_id=f0.id,
+        )
+        spouse, sfam = tree.add_partner(
+            child.id,
+            Person(given_names=sp_gn, surname="Waldmann", gender=sp_g, birth_date=str(int(bd) + 1)),
+            with_children=False,
+        )
+        sfam.relation_type = rel
+        if mdate:
+            sfam.marriage_date = mdate
+        elif rel == "divorced":
+            sfam.divorce_date = "03.05.2008"
+        g1_fams.append((child, sfam, idx))
+
+    # Generation 2: je 3 Kinder pro Gen-1-Familie (12 Kinder) + 4 Partner (16 Personen)
+    g2_couples = []
+    for parent, pfam, b_idx in g1_fams:
+        for c_idx in range(3):
+            c_gender = "m" if (b_idx + c_idx) % 2 == 0 else "f"
+            c_person, _ = tree.add_child(
+                parent.id,
+                Person(
+                    given_names=f"Kind{b_idx + 1}_{c_idx + 1}",
+                    surname="Waldmann",
+                    gender=c_gender,
+                    birth_date=str(1975 + b_idx * 2 + c_idx),
+                    birth_place="Stuttgart",
+                ),
+                fam_id=pfam.id,
+            )
+            if c_idx == 0:
+                sp_g = "f" if c_gender == "m" else "m"
+                _, c_fam = tree.add_partner(
+                    c_person.id,
+                    Person(
+                        given_names=f"Partner{b_idx + 1}",
+                        surname="Waldmann",
+                        gender=sp_g,
+                        birth_date=str(1976 + b_idx * 2),
+                    ),
+                    with_children=False,
+                )
+                c_fam.marriage_date = f"1{b_idx}.05.200{b_idx + 1}"
+                g2_couples.append((c_person, c_fam, b_idx))
+
+    # Generation 3: 10 Urenkel (3 + 3 + 2 + 2 = 10 Personen -> gesamt 2 + 8 + 16 + 10 = 36)
+    g3_counts = [3, 3, 2, 2]
+    for (p2, fam2, b_idx), count in zip(g2_couples, g3_counts):
+        for k in range(count):
+            tree.add_child(
+                p2.id,
+                Person(
+                    given_names=f"Urenkel{b_idx + 1}_{k + 1}",
+                    surname="Waldmann",
+                    gender="f" if k % 2 else "m",
+                    birth_date=str(2005 + b_idx + k),
+                    birth_place="München",
+                ),
+                fam_id=fam2.id,
+            )
+
+    return tree
+
+
+class TestV13ThemesAndAIDesign(unittest.TestCase):
+    def test_register_custom_theme_merges_validates_and_clamps(self):
+        custom_name = "TestCustomV13Theme"
+        try:
+            registered = register_custom_theme(
+                custom_name,
+                {
+                    "artwork": "botanical",
+                    "connector_style": "curved",
+                    "card_style": "banner",
+                    "card_radius": 99.0,  # muss auf 24.0 begrenzt werden
+                    "accent": "#11AA22",
+                    "bg": "ungueltige-farbe",  # muss ignoriert und aus Basis-Theme behalten werden
+                    "ornament_color": "#abcdef",
+                    "motto": "Gemeinsam stark",
+                    "monogram": "GW",
+                },
+            )
+            self.assertEqual(registered, custom_name)
+            self.assertIn(custom_name, THEMES)
+            t = THEMES[custom_name]
+            self.assertEqual(t["artwork"], "botanical")
+            self.assertEqual(t["connector_style"], "curved")
+            self.assertEqual(t["card_style"], "banner")
+            self.assertEqual(t["card_radius"], 24.0)
+            self.assertEqual(t["accent"], "#11aa22")
+            self.assertRegex(t["bg"], r"^#[0-9a-fA-F]{6}$")
+            self.assertEqual(t["ornament_color"], "#abcdef")
+            self.assertEqual(t["motto"], "Gemeinsam stark")
+            self.assertEqual(t["monogram"], "GW")
+            # UI-Chrome-Schlüssel wurden automatisch ergänzt
+            self.assertIn("ui_bg", t)
+            self.assertIn("ui_text", t)
+            self.assertIsInstance(t["is_dark"], bool)
+        finally:
+            THEMES.pop(custom_name, None)
+
+        # Leerer Name fällt auf "Benutzerdefiniert" zurück
+        fallback_name = "Benutzerdefiniert"
+        existed = fallback_name in THEMES
+        try:
+            res = register_custom_theme("   ", {"artwork": "minimal", "card_radius": -5})
+            self.assertEqual(res, fallback_name)
+            self.assertEqual(THEMES[fallback_name]["card_radius"], 0.0)
+        finally:
+            if not existed:
+                THEMES.pop(fallback_name, None)
+
+    def test_suggest_ai_design_offline_surname_and_place_motifs(self):
+        def _tree_for(surname: str, place: str, given: str = "Anna") -> FamilyTree:
+            t = FamilyTree()
+            p1 = t.add_person(Person(given_names=given, surname=surname, gender="f", birth_date="1960", birth_place=place))
+            p2 = t.add_person(Person(given_names="Lukas", surname=surname, gender="m", birth_date="1958", birth_place=place))
+            t.link_partners(p1.id, p2.id, relation_type="married")
+            t.root_ids = [p1.id]
+            return t
+
+        expected_cases = [
+            ("Waldmann", "Schwarzwald", "botanical"),
+            ("Rosenkranz", "Lindau", "floral"),
+            ("König", "Schlossburg", "vintage"),
+            ("Sternlicht", "Sonnenstadt", "celestial"),
+        ]
+        for surname, place, expected_artwork in expected_cases:
+            proposal = suggest_ai_design(_tree_for(surname, place), use_ai=False)
+            self.assertEqual(proposal["artwork"], expected_artwork, f"Mismatch for {surname}/{place}")
+            self.assertIn(proposal["layout_style"], LAYOUT_STYLES)
+            self.assertIn(proposal["connector_style"], {"curved", "orthogonal"})
+            self.assertTrue(proposal["name"])
+            self.assertTrue(proposal["rationale"])
+            self.assertTrue(proposal["motto"])
+            self.assertTrue(proposal["monogram"])
+            self.assertRegex(proposal["theme"]["bg"], r"^#[0-9a-fA-F]{6}$")
+            self.assertRegex(proposal["theme"]["ornament_color"], r"^#[0-9a-fA-F]{6}$")
+
+        # Default-Nachname (kein Motiv-Schlüsselwort) -> deterministischer Hash-Fallback
+        default_tree = _tree_for("Xaverius", "Ulm")
+        prop_a = suggest_ai_design(default_tree, use_ai=False)
+        prop_b = suggest_ai_design(default_tree, use_ai=False)
+        self.assertEqual(prop_a, prop_b)
+        self.assertIn(prop_a["artwork"], ARTWORK_STYLES)
+        self.assertIn(prop_a["layout_style"], LAYOUT_STYLES)
+
+        # Mood-Prompt überschreibt Layout-Stil
+        prop_mood = suggest_ai_design(default_tree, mood_prompt="Kompakt quer im Hochformat", use_ai=False)
+        self.assertEqual(prop_mood["layout_style"], "horizontal")
+
+    def test_suggest_ai_design_mocked_llm_json_and_fallback(self):
+        tree = build_sample_tree()
+        cfg = AIConfig(provider="mistral", api_key="mock-key-123")
+        llm_payload = {
+            "name": "Familie Mustermann – Atelier",
+            "rationale": "Inspiriert von Berlin und Hamburg in warmen Aquarelltönen.",
+            "motto": "Gemeinsam durch alle Zeiten",
+            "monogram": "FM",
+            "artwork": "watercolor",
+            "connector_style": "curved",
+            "layout_style": "tree_up",
+            "card_style": "modern",
+            "card_radius": 14.0,
+            "theme": {
+                "bg": "#fff",  # 3-stelliges Hex wird zu #ffffff normalisiert
+                "accent": "#c48b47",
+                "ornament_color": "#abc",
+            },
+        }
+        with mock.patch("stammbaum.ai_assistant.call_llm", return_value=json.dumps(llm_payload)) as m_llm:
+            proposal = suggest_ai_design(tree, config=cfg, mood_prompt="freundlich", use_ai=True)
+            m_llm.assert_called_once()
+        self.assertEqual(proposal["name"], "Familie Mustermann – Atelier")
+        self.assertEqual(proposal["artwork"], "watercolor")
+        self.assertEqual(proposal["layout_style"], "tree_up")
+        self.assertEqual(proposal["monogram"], "FM")
+        self.assertEqual(proposal["card_radius"], 14.0)
+        self.assertEqual(proposal["theme"]["bg"], "#ffffff")
+        self.assertEqual(proposal["theme"]["ornament_color"], "#aabbcc")
+        self.assertRegex(proposal["theme"]["ui_bg"], r"^#[0-9a-fA-F]{6}$")
+
+        # Ungültiges JSON vom LLM fällt sauber auf Offline-Vorschlag zurück
+        with mock.patch("stammbaum.ai_assistant.call_llm", return_value="kein json"):
+            fallback = suggest_ai_design(tree, config=cfg, use_ai=True)
+        self.assertIn(fallback["artwork"], ARTWORK_STYLES)
+        self.assertIn(fallback["layout_style"], LAYOUT_STYLES)
+
+
+class TestV13DynamicLayoutsAndSplitters(unittest.TestCase):
+    def test_layout_styles_registry(self):
+        expected_keys = {"classic", "tree_up", "horizontal", "radial"}
+        self.assertEqual(set(LAYOUT_STYLES.keys()), expected_keys)
+        self.assertEqual(set(LAYOUT_STYLES_EN.keys()), expected_keys)
+
+    def test_dynamic_layouts_36_persons_no_overlap_and_marriage_dates(self):
+        tree = build_large_four_gen_tree()
+        self.assertGreaterEqual(len(tree.persons), 30)
+        roots = tree.top_roots()
+
+        # 1) tree_up (Lebensbaum: Wurzeln unten, Nachfahren oben)
+        lu = layout_tree_up(tree, roots)
+        self.assertEqual(len(lu.nodes), len(tree.persons))
+        self.assertFalse(_boxes_overlap(lu.nodes))
+        nmap_u = lu.node_map()
+        root_y = nmap_u[roots[0]].y
+        urenkel_ids = [p.id for p in tree.persons.values() if p.given_names.startswith("Urenkel")]
+        self.assertTrue(all(nmap_u[uid].y < root_y for uid in urenkel_ids))
+
+        # 2) horizontal (links -> rechts)
+        lh = layout_horizontal(tree, roots)
+        self.assertEqual(len(lh.nodes), len(tree.persons))
+        self.assertFalse(_boxes_overlap(lh.nodes))
+        nmap_h = lh.node_map()
+        root_x = nmap_h[roots[0]].x
+        self.assertTrue(all(nmap_h[uid].x > root_x for uid in urenkel_ids))
+
+        # 3) radial (Kreis / Fächer)
+        lr = layout_radial(tree, roots)
+        self.assertEqual(len(lr.nodes), len(tree.persons))
+        self.assertFalse(_boxes_overlap(lr.nodes))
+        self.assertGreater(lr.width, BOX_W)
+        self.assertGreater(lr.height, BOX_H)
+
+        # 4) layout_for_view Dispatch für alle 4 Stile + vollständiges Heiratsdatum "oo 12.06.1974"
+        for style in ("classic", "tree_up", "horizontal", "radial"):
+            lay = layout_for_view(tree, roots, view="descendants", layout_style=style)
+            self.assertEqual(len(lay.nodes), len(tree.persons), f"Missing nodes in {style}")
+            self.assertFalse(_boxes_overlap(lay.nodes), f"Overlapping boxes in {style}")
+            couple_labels = [e.label for e in lay.edges if e.kind == "couple" and e.label]
+            self.assertTrue(
+                any("oo 12.06.1974" in lbl for lbl in couple_labels),
+                f"Full marriage date missing in {style}: {couple_labels}",
+            )
+
+        # 5) recommend_orientation
+        classic_lay = layout_for_view(tree, roots, view="descendants", layout_style="classic")
+        self.assertEqual(recommend_orientation(classic_lay), "landscape")
+        self.assertEqual(recommend_orientation(lh), "portrait")
+
+    def test_split_tree_into_branches_and_by_generations(self):
+        tree = build_large_four_gen_tree()
+        roots = tree.top_roots()
+
+        # 1) Intelligente Zweig-Aufteilung
+        branch_pages = split_tree_into_branches(tree, roots, max_persons_per_page=14)
+        self.assertGreaterEqual(len(branch_pages), 2)
+        overview = branch_pages[0]
+        self.assertIn("title", overview)
+        self.assertIn("tree", overview)
+        self.assertIn("page_refs", overview)
+        self.assertEqual(overview["back_ref"], "")
+        self.assertTrue(overview["page_refs"], "Page 1 should contain branch page_refs")
+        self.assertTrue(
+            any("→ S. 2" in ref or "-> S. 2" in ref for ref in overview["page_refs"].values()),
+            f"Expected '→ S. 2' in {overview['page_refs']}",
+        )
+        for sub_page in branch_pages[1:]:
+            self.assertTrue(sub_page["back_ref"], f"Missing back_ref on sub-page {sub_page['title']}")
+            self.assertGreater(len(sub_page["tree"].persons), 0)
+
+        # 2) Generationen-Aufteilung
+        gen_pages = split_tree_by_generations(tree, roots, gens_per_page=2)
+        self.assertGreaterEqual(len(gen_pages), 2)
+        covered_ids: set[str] = set()
+        for gp in gen_pages:
+            self.assertIn("title", gp)
+            self.assertIn("tree", gp)
+            self.assertIn("root_ids", gp)
+            self.assertIn("page_refs", gp)
+            self.assertIn("back_ref", gp)
+            covered_ids.update(gp["tree"].persons.keys())
+        self.assertEqual(covered_ids, set(tree.persons.keys()))
+
+
+class TestV13ArtisticPdfAndSvgExport(unittest.TestCase):
+    def test_all_six_artworks_and_connector_styles_in_pdf_and_svg(self):
+        tree = build_sample_tree()
+        self.assertEqual(len(ARTWORK_STYLES), 6)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            for art in ARTWORK_STYLES:
+                pdf_out = tmp_path / f"art_{art}.pdf"
+                pages = export_view(
+                    tree,
+                    pdf_out,
+                    view="all",
+                    mode="fit",
+                    theme_name="Lebensbaum",
+                    artwork=art,
+                    connector_style="curved",
+                    motto="Wurzeln & Flügel",
+                )
+                self.assertEqual(pages, 1)
+                raw_pdf = pdf_out.read_bytes()
+                self.assertTrue(raw_pdf.startswith(b"%PDF-1.4"), f"Invalid PDF for artwork={art}")
+
+                svg_out = tmp_path / f"art_{art}.svg"
+                res_path = export_svg(
+                    tree,
+                    svg_out,
+                    view="all",
+                    theme_name="Familienfest",
+                    artwork=art,
+                    connector_style="curved",
+                    motto="Wurzeln & Flügel",
+                )
+                self.assertEqual(res_path, svg_out)
+                svg_text = svg_out.read_text(encoding="utf-8")
+                self.assertIn("<svg", svg_text)
+                self.assertIn("Gideon", svg_text)
+                self.assertIn("Wurzeln", svg_text)
+
+            # Curved vs. orthogonal connectors
+            pdf_curved = tmp_path / "curved.pdf"
+            export_view(tree, pdf_curved, view="all", mode="fit", theme_name="Lebensbaum", connector_style="curved")
+            self.assertIn(" c S", _decompress_pdf_streams(pdf_curved.read_bytes()))
+
+            pdf_ortho = tmp_path / "ortho.pdf"
+            export_view(tree, pdf_ortho, view="all", mode="fit", theme_name="Bauhaus", connector_style="orthogonal")
+            self.assertTrue(pdf_ortho.read_bytes().startswith(b"%PDF-1.4"))
+
+            svg_curved = tmp_path / "curved.svg"
+            export_svg(tree, svg_curved, view="all", theme_name="Lebensbaum", connector_style="curved")
+            self.assertIn("<path ", svg_curved.read_text(encoding="utf-8"))
+
+            svg_ortho = tmp_path / "ortho.svg"
+            export_svg(tree, svg_ortho, view="all", theme_name="Bauhaus", connector_style="orthogonal")
+            self.assertIn("<line ", svg_ortho.read_text(encoding="utf-8"))
+
+    def test_auto_orient_and_all_four_export_modes(self):
+        tree = build_large_four_gen_tree()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # auto_orient=True: breiter classic-Baum -> Querformat (w > h)
+            pdf_land = tmp_path / "auto_land.pdf"
+            p_land = export_view(
+                tree,
+                pdf_land,
+                view="all",
+                page_label="Buch A4 (210×297 mm)",
+                mode="fit",
+                layout_style="classic",
+                auto_orient=True,
+                landscape=False,
+            )
+            self.assertEqual(p_land, 1)
+            raw_land = pdf_land.read_bytes()
+            m_land = re.search(rb"/MediaBox \[0 0 ([0-9.]+) ([0-9.]+)\]", raw_land)
+            self.assertIsNotNone(m_land)
+            self.assertGreater(float(m_land.group(1)), float(m_land.group(2)))
+
+            # auto_orient=True: hoher horizontal-Baum -> Hochformat (h > w)
+            pdf_port = tmp_path / "auto_port.pdf"
+            p_port = export_view(
+                tree,
+                pdf_port,
+                view="all",
+                page_label="Buch A4 (210×297 mm)",
+                mode="fit",
+                layout_style="horizontal",
+                auto_orient=True,
+                landscape=False,
+            )
+            self.assertEqual(p_port, 1)
+            raw_port = pdf_port.read_bytes()
+            m_port = re.search(rb"/MediaBox \[0 0 ([0-9.]+) ([0-9.]+)\]", raw_port)
+            self.assertIsNotNone(m_port)
+            self.assertGreater(float(m_port.group(2)), float(m_port.group(1)))
+
+            # Alle 4 Export-Modi: fit, smart_branches, generations, tile
+            pdf_fit = tmp_path / "mode_fit.pdf"
+            pages_fit = export_view(tree, pdf_fit, view="all", mode="fit", theme_name="Lebensbaum")
+            self.assertEqual(pages_fit, 1)
+            self.assertTrue(pdf_fit.read_bytes().startswith(b"%PDF-1.4"))
+
+            pdf_branches = tmp_path / "mode_branches.pdf"
+            pages_branches = export_view(
+                tree, pdf_branches, view="all", mode="smart_branches", theme_name="Familienfest"
+            )
+            self.assertGreaterEqual(pages_branches, 2)
+            raw_br = pdf_branches.read_bytes()
+            self.assertTrue(raw_br.startswith(b"%PDF-1.4"))
+            self.assertIn("S. 2", _decompress_pdf_streams(raw_br))
+
+            pdf_gens = tmp_path / "mode_gens.pdf"
+            pages_gens = export_view(
+                tree, pdf_gens, view="all", mode="generations", theme_name="Lebensbaum"
+            )
+            self.assertGreaterEqual(pages_gens, 2)
+            self.assertTrue(pdf_gens.read_bytes().startswith(b"%PDF-1.4"))
+
+            pdf_tile = tmp_path / "mode_tile.pdf"
+            pages_tile = export_view(
+                tree,
+                pdf_tile,
+                view="all",
+                page_label="Buch A4 (210×297 mm)",
+                mode="tile",
+                theme_name="Klassisch",
+            )
+            self.assertGreaterEqual(pages_tile, 2)
+            raw_tile = pdf_tile.read_bytes()
+            self.assertTrue(raw_tile.startswith(b"%PDF-1.4"))
+            self.assertIn("Kachel R1/S1", _decompress_pdf_streams(raw_tile))
 
 
 if __name__ == "__main__":

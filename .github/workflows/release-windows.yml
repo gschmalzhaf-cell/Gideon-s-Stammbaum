@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release-Version (z. B. 1.2.0)"
+        description: "Release-Version (z. B. 1.3.0)"
         required: false
-        default: "1.2.0"
+        default: "1.3.0"
 
 permissions:
   contents: write
@@ -29,7 +29,7 @@ jobs:
             $version = $tag.TrimStart("v")
           } else {
             $version = "${{ inputs.version }}"
-            if (-not $version) { $version = "1.2.0" }
+            if (-not $version) { $version = "1.3.0" }
             $tag = "v$version"
           }
           echo "version=$version" >> $env:GITHUB_OUTPUT
@@ -110,23 +110,20 @@ jobs:
           ### Alternative: Portable Version
           - **``Gideons-Stammbaum-$ver-Windows-Portable.zip``** entpacken und ``GideonsStammbaum.exe`` direkt starten.
 
-          ### Neu in v1.2.0
-          - **Modernisiertes, durchgängiges App-Design:** Einheitliche, moderne Oberfläche passend zu allen 12 Themes – inklusive echtem **Dark Mode** für *Modern* und *Nachthimmel*
-          - **Geburtsname als Standard-Nachname:** Erfassung über den Geburtsnamen mit optionalem abweichendem aktuellem Familiennamen (z. B. nach Heirat)
-          - **Weitere Vornamen & geänderter Vorname:** Unterstützung für zweite/weitere Vornamen sowie optionalen Geburtsvornamen bei Namensänderung (inkl. GEDCOM-Import/Export und Anzeige auf Karte, PDF, SVG & Chronik)
-          - **Sauberes Layout & Bedienung für 2. Ehe / Mehrfach-Partnerschaften:** Überschneidungsfreie Darstellung mehrerer Partnerschaften in Nachfahren- und Sanduhr-Ansicht, direkte Partnerschafts-Auswahl beim Kind-Hinzufügen sowie ``+ Weitere Partnerschaft / 2. Ehe``
-          - **Zwillinge & Mehrlinge:** Klassische Zwillings-V-Verbindung in Karte, PDF & SVG (inkl. Legende), direkte ``+ Zwilling``-Aktion, Zwillings-Verknüpfungsdialog, GEDCOM-Unterstützung sowie automatische Erkennung im Verwandtschaftsrechner und in der Plausibilitätsprüfung
+          ### Neu in v1.3.0
+          - **Verspieltes, modernes Poster- & Karten-Design:** Abgerundete Personenkarten, liebevolle Monogramm-Avatare (wenn kein Foto hinterlegt ist), organisch geschwungene Verbindungslinien sowie **6 dekorative Artworks** (*Lebensbaum/Botanik*, *Aquarell*, *Blüten*, *Vintage-Wappen*, *Nachthimmel* und *Minimal*) in Ansicht, PDF- und SVG-Export
+          - **14 kreative Design-Themes:** Alle 12 bewährten Themes erweitert um die neuen Themes **„Lebensbaum“** und **„Familienfest“** sowie individuelles Motto und Monogramm-Emblem im Titelbanner
+          - **KI-Designvorschlag:** Maßgeschneiderte Farbpalette, Artwork, Layout, Motto & Monogramm passend zu Familienname, Vornamen und Orten – wahlweise über Mistral, Google Gemini & Antigravity oder über den sofort verfügbaren **Offline-Generator**
+          - **4 dynamische Layouts & automatisches Querformat:** Wahl zwischen *Klassisch*, *Lebensbaum (von unten nach oben)*, *Kompakt quer (ideal für Hochformat)* und *Fächer-/Kreis-Stammbaum* – inklusive automatischer Ausrichtung (Hoch-/Querformat) und deutlich lesbarer Hochzeits- & Beziehungsdaten
+          - **Intelligente Seitenaufteilung für große Stammbäume:** Druck und PDF-Export als **Familienbuch** (Übersicht mit Seitenverweisen ``→ S. 2`` + eigene Zweig-Seiten mit Rückverweis), **nach Generationen** oder als **Poster-Kacheln mit Schnittmarken**
 
-          ### Weitere Highlights (seit v1.1.0)
-          - **Flexible Elternzuordnung pro Kind:** Beliebige Elternpaare auch für unverheiratete Paare sowie Unterscheidung nach leiblichen Eltern, Adoption, Pflege- und Stiefeltern
-          - **Erweiterte visuelle Beziehungstypen:** Klare Linienstile, Symbole und Legende für alle Partnerschafts- und Eltern-Kind-Beziehungen (inkl. PDF- & SVG-Export)
-          - **12 kreative Design-Themes mit 5 Kartenstilen:** Von Klassisch, Modern, Natur und Pergament bis Königlich, Nachthimmel u. v. m. – plus frei wählbare Hintergrundfarbe oder eigenes Hintergrundbild
+          ### Weitere Highlights (v1.1.0 – v1.2.0)
+          - **Modernisiertes, durchgängiges App-Design:** Einheitliche, moderne Oberfläche passend zu allen Themes – inklusive echtem **Dark Mode** für *Modern* und *Nachthimmel*
+          - **Geburtsname, weitere Vornamen & Namensänderungen:** Geburtsname als Standard-Nachname mit optionalem aktuellem Familiennamen, weitere Vornamen sowie optionaler Geburtsvorname (inkl. GEDCOM-Import/Export)
+          - **2. Ehe / Mehrfach-Partnerschaften & Zwillinge:** Überschneidungsfreie Darstellung mehrerer Partnerschaften, klassische Zwillings-V-Verbindung in Karte, PDF & SVG sowie flexible Elternzuordnung (leiblich, Adoption, Pflege, Stiefeltern)
           - **KI-Assistent (Mistral, Google Gemini & Antigravity):** Freitext-Schnellerfassung direkt aus Familienbeschreibungen, automatische HTML-Familienchronik sowie Biografie-Entwurf pro Person
-          - **Sanduhr-Ansicht:** Vorfahren und Nachfahren einer Person gleichzeitig in einer kompakten Übersicht darstellen und drucken
-          - **Verwandtschaftsrechner:** Automatische Berechnung des Verwandtschaftsgrades und Pfades zwischen beliebigen Personen
-          - **Plausibilitätsprüfung:** Automatische Prüfung auf unlogische Daten, Altersabstände oder fehlende Verknüpfungen
-          - **Geburtstags- & Jubiläumskalender:** Übersicht aller anstehenden Geburtstage, Hochzeits- und Gedenktage
-          - **Portables Medien-Paket (``.stammbaum.zip``):** Stammbaum inkl. aller Fotos und Dokumente in einer einzigen Datei sichern und teilen
+          - **Sanduhr-Ansicht, Verwandtschaftsrechner & Plausibilitätsprüfung:** Vorfahren und Nachfahren gemeinsam darstellen, Verwandtschaftsgrade berechnen und Daten automatisch prüfen
+          - **Geburtstags- & Jubiläumskalender sowie Portables Medien-Paket (``.stammbaum.zip``):** Alle Termine im Blick und Stammbaum inkl. Fotos und Dokumente in einer einzigen Datei sichern und teilen
 
           ### Bewährte Kernfunktionen
           - Umfangreiche Personenerfassung (Vornamen, weitere Vornamen, Geburts- & Familiennamen, Titel, Spitzname, Daten, Orte, Notizen, Lebens- & Familienereignisse)
