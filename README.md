@@ -79,9 +79,12 @@ pythonw main.py
 - **Foto & Monogramm-Avatar je Person**: JPG, PNG, GIF, BMP, WEBP als Foto hinterlegen –
   ohne Foto erscheint automatisch ein charmanter runder Pastell-Monogramm-Avatar auf Karte,
   PDF und SVG.
-- **14 künstlerische Designs, 5 Kartenstile & 6 Poster-Artworks (inkl. Dark Mode)**:
+- **15 künstlerische Designs, 5 Kartenstile & 7 Poster-Artworks (inkl. Dark Mode)**:
   *Klassisch, Modern, Natur, Elegant, Pergament, Ozean, Königlich, Aquarell, Nachthimmel,
-  Kirschblüte, Bauhaus, Antik-Urkunde, Lebensbaum* und *Familienfest* – mit abgerundeten
+  Kirschblüte, Bauhaus, Antik-Urkunde, Lebensbaum, Familienfest* und das neue
+  ***Chronik & Aquarell*** (Design-System: warmes Archivpapier `#FCF9F2`, Sepia-Tinte,
+  Salbeigrün, Terrakotta-Akzent, scharfe Ecken, Aquarell-Vignetten; die HTML-Familienchronik
+  nutzt dann Bodoni Moda / Crimson Pro / Spline Sans Mono) – mit abgerundeten
   Karten, geschwungenen oder rechtwinkligen Linien, vollständig abgestimmter App-Oberfläche
   sowie frei wählbarer Hintergrundfarbe oder eigenem Hintergrundbild.
 - **4 dynamische Layouts & 5 Ansichten**: *Klassisch*, *Lebensbaum*, *Kompakt quer* und

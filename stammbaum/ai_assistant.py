@@ -1668,6 +1668,9 @@ def generate_chronicle_html(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{html.escape(book_title)}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bodoni+Moda:opsz,wght@6..96,400;6..96,500;6..96,600&family=Crimson+Pro:wght@400;600;700&family=Spline+Sans+Mono:wght@400;500&display=swap" rel="stylesheet">
   <style>
     :root {{
       --bg: {theme["bg"]};
@@ -1681,6 +1684,7 @@ def generate_chronicle_html(
       --male: {theme["male"]};
       --female: {theme["female"]};
       --diverse: {theme["diverse"]};
+      --card-radius: {float(theme.get("card_radius", 8.0)):.1f}px;
     }}
 
     * {{
@@ -1696,9 +1700,18 @@ def generate_chronicle_html(
       padding: 0;
       background: var(--bg);
       color: var(--text);
-      font-family: Georgia, "Palatino Linotype", "Book Antiqua", "Times New Roman", serif;
+      font-family: "Crimson Pro", Georgia, "Palatino Linotype", "Book Antiqua", "Times New Roman", serif;
       line-height: 1.65;
       font-size: 16px;
+    }}
+
+    h1, h2, h3, .cover h1 {{
+      font-family: "Bodoni Moda", "Crimson Pro", Georgia, serif;
+    }}
+
+    .lifespan, .badge, .meta-item, .cover-meta, .tl-date, .fam-num, .cover-kicker, .label-mono {{
+      font-family: "Spline Sans Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
     }}
 
     a {{
@@ -1854,7 +1867,7 @@ def generate_chronicle_html(
       background: var(--bg);
       border: 1px solid var(--box-shadow);
       border-left: 4px solid var(--accent);
-      border-radius: 8px;
+      border-radius: var(--card-radius);
       padding: 16px 20px;
       break-inside: avoid;
       page-break-inside: avoid;
@@ -1959,7 +1972,7 @@ def generate_chronicle_html(
     .person-card {{
       background: var(--bg);
       border: 1px solid var(--box-shadow);
-      border-radius: 8px;
+      border-radius: var(--card-radius);
       padding: 18px;
       break-inside: avoid;
       page-break-inside: avoid;

@@ -2185,6 +2185,30 @@ class TestV15VersesAndEventImages(unittest.TestCase):
                 self.assertIn(["media/taufe.png"], ev_imgs)
 
 
+class TestV16ChronikAquarellDesignSystem(unittest.TestCase):
+    def test_chonik_aquarell_theme_and_chronicle_typography(self):
+        self.assertIn("Chronik & Aquarell", THEMES)
+        theme = get_theme("Chronik & Aquarell")
+        self.assertEqual(theme["bg"], "#FCF9F2")
+        self.assertEqual(theme["accent"], "#A04028")
+        self.assertEqual(theme["male_bar"], "#51634F")
+        self.assertEqual(theme["card_radius"], 0.0)
+        self.assertEqual(theme["artwork"], "watercolor")
+        tree = build_sample_tree()
+        with tempfile.TemporaryDirectory() as tmp:
+            out = generate_chronicle_html(
+                tree, Path(tmp) / "c.html", theme_name="Chronik & Aquarell", config=None, use_ai=False
+            )
+            text = out.read_text(encoding="utf-8")
+            self.assertIn("Bodoni Moda", text)
+            self.assertIn("Crimson Pro", text)
+            self.assertIn("Spline Sans Mono", text)
+            self.assertIn("--card-radius: 0.0px", text)
+            pdf_out = Path(tmp) / "c.pdf"
+            export_view(tree, pdf_out, view="all", mode="fit", theme_name="Chronik & Aquarell")
+            self.assertTrue(pdf_out.read_bytes().startswith(b"%PDF-1.4"))
+
+
 if __name__ == "__main__":
     unittest.main()
 
