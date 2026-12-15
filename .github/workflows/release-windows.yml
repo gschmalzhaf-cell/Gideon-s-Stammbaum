@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release-Version (z. B. 1.8.0)"
+        description: "Release-Version (z. B. 1.9.0)"
         required: false
-        default: "1.8.0"
+        default: "1.9.0"
 
 permissions:
   contents: write
@@ -29,7 +29,7 @@ jobs:
             $version = $tag.TrimStart("v")
           } else {
             $version = "${{ inputs.version }}"
-            if (-not $version) { $version = "1.8.0" }
+            if (-not $version) { $version = "1.9.0" }
             $tag = "v$version"
           }
           echo "version=$version" >> $env:GITHUB_OUTPUT
@@ -131,6 +131,11 @@ jobs:
 
           ### Alternative: Portable Version
           - **``Gideons-Stammbaum-$ver-Windows-Portable.zip``** entpacken und ``GideonsStammbaum.exe`` direkt starten.
+
+          ### Neu in v1.9.0
+          - **🔍 KI-Recherche (fehlende Daten finden & prüfen):** Neuer 3-Tab-Dialog **„🔍 KI-Recherche (fehlende Daten suchen)…“** (über *KI-Assistent*, *Werkzeuge*, Werkzeugleiste & 1-Klick-Button im Personen-Inspektor) mit automatischer Lücken-Übersicht, optionalem Zusatzhinweis und Familienkontext.
+          - **Prompt für beliebige KI & angebundene KI direkt aus der App:** Live generierter deutscher Recherche-Prompt mit Anti-Halluzinations- & Quellenregeln zum Kopieren in ChatGPT, Claude, Gemini, Perplexity oder Mistral – oder direkter 1-Klick-Start über den konfigurierten KI-Anbieter (Hintergrund-Thread mit Fortschrittsbalken & Laufzeitanzeige).
+          - **Sicherer Import mit Überschreibschutz, Undo & 1-Klick Archiv-Suche:** Strukturierte Checkbox-Vorschau für Personendaten, Ereignisse, neue Verwandte und Archiv-Tipps mit Konfidenz-Ampel (``🟢 sicher`` / ``🟡 wahrscheinlich`` / ``🔴 unsicher``), Quellen-Sicherung in Notizen und Schutz bestehender Daten (standardmäßig abgewählt) – ergänzt um Direkt-Suchlinks für **FamilySearch**, **CompGen / GEDBAS**, **Matricula Online**, **Archion**, **Find a Grave** und **Wikipedia (DE)**.
 
           ### Neu in v1.8.0
           - **Partnerschaften verwalten & leere Einträge löschen:** Neuer Dialog **„Partnerschaften verwalten…“** (über *Bearbeiten*, *Werkzeuge*, Inspektor & Plausibilitätsprüfung) zeigt alle Partnerschaften inkl. leerer/partnerloser Einträge mit **„🗑 Partnerschaft löschen“** (Personen bleiben erhalten, inkl. Undo) und Ein-Klick-Bereinigung **„✨ Leere Partnerschaften bereinigen“**. Zusätzlich verhindert ein Fix im Datenmodell künftig leere Partnerschafts-Leichen beim Löschen von Personen oder Lösen des letzten Kindes, und die Plausibilitätsprüfung meldet bestehende leere Einträge gezielt.

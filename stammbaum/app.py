@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from datetime import date, datetime
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
@@ -32,6 +33,16 @@ from .ai_assistant import (
     suggest_ai_design,
     suggest_person_bio,
     test_connection,
+)
+from .ai_research import (
+    ResearchProposal,
+    apply_research_proposal,
+    build_archive_search_urls,
+    build_research_prompt,
+    find_missing_fields,
+    parse_research_response,
+    rank_research_candidates,
+    run_ai_research,
 )
 from . import analysis as _analysis
 from .analysis import check_plausibility, find_relationship, upcoming_calendar
@@ -1267,11 +1278,21 @@ class StammbaumApp(tk.Tk):
         m_tools.add_command(label=i18n.tr("plausibility_check"), command=self.open_plausibility_check)
         m_tools.add_command(label=i18n.tr("calendar"), command=self.open_calendar)
         m_tools.add_separator()
+        m_tools.add_command(
+            label="🔍 KI-Recherche (fehlende Daten suchen)…",
+            command=self.open_ai_research_dialog,
+        )
+        m_tools.add_separator()
         m_tools.add_command(label="Partnerschaften verwalten…", command=self.open_partnerships_manager)
         m_tools.add_command(label="Leere Partnerschaften bereinigen", command=self.cleanup_empty_partnerships)
         menubar.add_cascade(label=i18n.tr("tools"), menu=m_tools)
 
         m_ai = tk.Menu(menubar, tearoff=0)
+        m_ai.add_command(
+            label="🔍 KI-Recherche (fehlende Daten suchen)…",
+            command=self.open_ai_research_dialog,
+        )
+        m_ai.add_separator()
         m_ai.add_command(label=i18n.tr("ai_design"), command=self.open_ai_design_dialog)
         m_ai.add_command(label=i18n.tr("ai_quick_entry"), command=self.open_ai_quick_entry)
         m_ai.add_command(label=i18n.tr("ai_bio"), command=self.generate_ai_bio_for_selected)
@@ -1463,6 +1484,11 @@ class StammbaumApp(tk.Tk):
 
         ai_mb = ttk.Menubutton(tb1_inner, text=i18n.tr("ai_btn"), style="Banner.TMenubutton")
         ai_tb_menu = tk.Menu(ai_mb, tearoff=0)
+        ai_tb_menu.add_command(
+            label="🔍 KI-Recherche (fehlende Daten suchen)…",
+            command=self.open_ai_research_dialog,
+        )
+        ai_tb_menu.add_separator()
         ai_tb_menu.add_command(label=i18n.tr("ai_design"), command=self.open_ai_design_dialog)
         ai_tb_menu.add_command(label=i18n.tr("ai_quick_entry"), command=self.open_ai_quick_entry)
         ai_tb_menu.add_command(label=i18n.tr("ai_bio"), command=self.generate_ai_bio_for_selected)
@@ -1899,6 +1925,19 @@ class StammbaumApp(tk.Tk):
         )
         del_qa.pack(side=tk.RIGHT)
         _Tooltip(del_qa, lambda: i18n.tr("tip_delete"), palette_fn=pal_fn)
+
+        research_qa = ttk.Button(
+            header_card,
+            text="🔍 KI-Recherche (fehlende Daten suchen)",
+            command=lambda pid=p.id: self.open_ai_research_dialog(pid),
+            style="Quick.TButton",
+        )
+        research_qa.pack(fill=tk.X, pady=(6, 0))
+        _Tooltip(
+            research_qa,
+            lambda: "Fehlende Daten für diese Person per KI oder Archiv-Suche recherchieren",
+            palette_fn=pal_fn,
+        )
 
         ttk.Separator(self.editor, orient=tk.HORIZONTAL).pack(side=tk.TOP, fill=tk.X)
 
@@ -5490,6 +5529,1057 @@ class StammbaumApp(tk.Tk):
             render_proposal(suggest_ai_design(self.tree, config=None, mood_prompt="", use_ai=False))
         except Exception:
             pass
+        return dlg
+
+    def open_ai_research_dialog(self, person_id: str | None = None) -> tk.Toplevel | None:
+        """Öffnet den 3-Tab-Dialog für KI-gestützte Ahnenforschung (Prompt, Angebundene KI, Import & Archive)."""
+        self.apply_editor_safely()
+        if not self.tree.persons:
+            messagebox.showinfo(
+                "KI-Recherche",
+                "Bitte zuerst mindestens eine Person im Stammbaum anlegen.",
+                parent=self,
+            )
+            return None
+
+        theme = get_theme(self.theme_name.get())
+        tokens = get_theme_tokens(theme)
+        pal = self._ui_palette(theme)
+        pal_fn = lambda: self._ui_palette(get_theme(self.theme_name.get()))
+
+        dlg = tk.Toplevel(self)
+        dlg.title("🔍 KI-Recherche – Fehlende Daten suchen")
+        dlg.geometry("940x760")
+        dlg.minsize(780, 620)
+        dlg.transient(self)
+        dlg.grab_set()
+        self._style_dialog(dlg)
+
+        state: dict[str, object] = {
+            "person_id": None,
+            "label_to_id": {},
+            "id_to_label": {},
+            "proposal": None,
+            "field_vars": [],
+            "event_vars": [],
+            "relative_vars": [],
+            "busy": False,
+            "token": 0,
+            "timer_id": None,
+            "started_at": 0.0,
+            "copy_timer_id": None,
+            "hint_timer_id": None,
+        }
+
+        # -------------------------------------------------- Oberer Steuerbereich
+        top_box = ttk.Frame(dlg, padding=(14, 12, 14, 8), style="Banner.TFrame")
+        top_box.pack(side=tk.TOP, fill=tk.X)
+
+        row_person = ttk.Frame(top_box, style="Banner.TFrame")
+        row_person.pack(fill=tk.X)
+        ttk.Label(row_person, text="Person:", style="Brand.TLabel").pack(side=tk.LEFT, padx=(0, 8))
+
+        person_var = tk.StringVar(value="")
+        person_cb = ttk.Combobox(row_person, textvariable=person_var, state="readonly", width=48)
+        person_cb.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 10))
+
+        include_rel_var = tk.BooleanVar(value=True)
+        include_ev_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            row_person,
+            text="Familienkontext einbeziehen",
+            variable=include_rel_var,
+            style="Bg.TCheckbutton",
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Checkbutton(
+            row_person,
+            text="Ereignisse vorschlagen",
+            variable=include_ev_var,
+            style="Bg.TCheckbutton",
+        ).pack(side=tk.LEFT)
+
+        # Lücken-Übersicht
+        gaps_row = ttk.Frame(top_box, style="Banner.TFrame")
+        gaps_row.pack(fill=tk.X, pady=(6, 0))
+        gaps_lbl = ttk.Label(
+            gaps_row,
+            text="",
+            style="BannerMuted.TLabel",
+            wraplength=880,
+            justify=tk.LEFT,
+        )
+        gaps_lbl.pack(anchor=tk.W, fill=tk.X)
+
+        # Optionaler Zusatzhinweis
+        hint_row = ttk.Frame(top_box, style="Banner.TFrame")
+        hint_row.pack(fill=tk.X, pady=(6, 0))
+        ttk.Label(
+            hint_row,
+            text="Zusatzhinweis (optional, z. B. Region Schwaben, evangelisch, Beruf Bäcker):",
+            style="BannerMuted.TLabel",
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        hint_var = tk.StringVar(value="")
+        hint_ent = ttk.Entry(hint_row, textvariable=hint_var)
+        hint_ent.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        ttk.Separator(dlg, orient=tk.HORIZONTAL).pack(side=tk.TOP, fill=tk.X)
+
+        # -------------------------------------------------- Bottom Quick-Bar (1d: 1-Klick Archiv-Suche)
+        bottom_wrap = ttk.Frame(dlg, padding=(14, 8, 14, 10), style="Banner.TFrame")
+        bottom_wrap.pack(side=tk.BOTTOM, fill=tk.X)
+        ttk.Separator(dlg, orient=tk.HORIZONTAL).pack(side=tk.BOTTOM, fill=tk.X)
+
+        archive_left = ttk.Frame(bottom_wrap, style="Banner.TFrame")
+        archive_left.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ttk.Label(
+            archive_left,
+            text="🌐 1-Klick Archiv-Suche:",
+            style="Section.TLabel",
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        archive_btns_frame = ttk.Frame(archive_left, style="Banner.TFrame")
+        archive_btns_frame.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        close_btn = ttk.Button(bottom_wrap, text="Schließen", command=dlg.destroy)
+        close_btn.pack(side=tk.RIGHT, padx=(10, 0))
+
+        # -------------------------------------------------- Notebook mit 3 Tabs
+        nb = ttk.Notebook(dlg)
+        nb.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=12, pady=(8, 6))
+
+        tab_prompt = ttk.Frame(nb, padding=10, style="Sidebar.TFrame")
+        tab_direct = ttk.Frame(nb, padding=12, style="Sidebar.TFrame")
+        tab_import = ttk.Frame(nb, padding=10, style="Sidebar.TFrame")
+        nb.add(tab_prompt, text="📋 Prompt für beliebige KI")
+        nb.add(tab_direct, text="🤖 Angebundene KI")
+        nb.add(tab_import, text="📥 Ergebnisse prüfen & importieren")
+
+        # ================================================== TAB 1: Prompt für beliebige KI (1a)
+        ttk.Label(
+            tab_prompt,
+            text=(
+                "Kopiere diesen fertigen Recherche-Prompt in eine beliebige KI (z. B. ChatGPT, Claude, "
+                "Gemini, Perplexity, Mistral) und füge die JSON-Antwort anschließend im Tab "
+                "„📥 Ergebnisse prüfen & importieren“ ein."
+            ),
+            style="Muted.TLabel",
+            wraplength=860,
+            justify=tk.LEFT,
+        ).pack(anchor=tk.W, pady=(0, 8))
+
+        prompt_wrap = ttk.Frame(tab_prompt, style="Sidebar.TFrame")
+        prompt_wrap.pack(fill=tk.BOTH, expand=True)
+        prompt_text = tk.Text(
+            prompt_wrap,
+            wrap=tk.WORD,
+            font=(UI_FONT, 9),
+            height=18,
+        )
+        self._style_tk_text(prompt_text, theme)
+        prompt_sb = ttk.Scrollbar(prompt_wrap, orient=tk.VERTICAL, command=prompt_text.yview)
+        prompt_text.configure(yscrollcommand=prompt_sb.set)
+        prompt_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        prompt_sb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        prompt_btns = ttk.Frame(tab_prompt, style="Sidebar.TFrame")
+        prompt_btns.pack(fill=tk.X, pady=(8, 0))
+        copy_feedback_lbl = ttk.Label(prompt_btns, text="", style="Section.TLabel")
+
+        def refresh_prompt() -> str:
+            pid = state.get("person_id")
+            if not pid or pid not in self.tree.persons:
+                return ""
+            txt = build_research_prompt(
+                self.tree,
+                str(pid),
+                custom_hint=hint_var.get().strip(),
+                include_relatives=bool(include_rel_var.get()),
+                include_events=bool(include_ev_var.get()),
+            )
+            prompt_text.configure(state=tk.NORMAL)
+            prompt_text.delete("1.0", tk.END)
+            prompt_text.insert("1.0", txt)
+            return txt
+
+        def copy_prompt() -> None:
+            txt = prompt_text.get("1.0", tk.END).strip()
+            if not txt:
+                txt = refresh_prompt()
+            try:
+                dlg.clipboard_clear()
+                dlg.clipboard_append(txt)
+                dlg.update_idletasks()
+            except tk.TclError:
+                pass
+            copy_feedback_lbl.configure(text="✅ Prompt in die Zwischenablage kopiert!")
+            self.set_status("KI-Recherche-Prompt in die Zwischenablage kopiert.")
+            prev_tid = state.get("copy_timer_id")
+            if prev_tid is not None:
+                try:
+                    dlg.after_cancel(prev_tid)
+                except Exception:
+                    pass
+
+            def _clear_fb() -> None:
+                try:
+                    if dlg.winfo_exists():
+                        copy_feedback_lbl.configure(text="")
+                except tk.TclError:
+                    pass
+                state["copy_timer_id"] = None
+
+            state["copy_timer_id"] = dlg.after(3000, _clear_fb)
+
+        def go_to_import_tab() -> None:
+            nb.select(tab_import)
+            try:
+                paste_text.focus_set()
+            except tk.TclError:
+                pass
+
+        ttk.Button(prompt_btns, text="🔄 Prompt aktualisieren", command=refresh_prompt).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        ttk.Button(
+            prompt_btns,
+            text="📋 Prompt kopieren",
+            command=copy_prompt,
+            style="Accent.TButton",
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(prompt_btns, text="➜ Antwort importieren", command=go_to_import_tab).pack(
+            side=tk.LEFT, padx=(0, 10)
+        )
+        copy_feedback_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        # ================================================== TAB 2: Angebundene KI (1b)
+        cfg_card = ttk.LabelFrame(
+            tab_direct,
+            text="Aktuelle KI-Verbindung",
+            padding=12,
+            style="Card.TLabelframe",
+        )
+        cfg_card.pack(fill=tk.X, pady=(0, 12))
+
+        cfg_info_row = ttk.Frame(cfg_card, style="Sidebar.TFrame")
+        cfg_info_row.pack(fill=tk.X)
+        ai_provider_lbl = ttk.Label(cfg_info_row, text="", style="Heading.TLabel")
+        ai_provider_lbl.pack(side=tk.LEFT)
+        ai_status_badge = ttk.Label(cfg_info_row, text="", style="Pill.TLabel")
+        ai_status_badge.pack(side=tk.RIGHT)
+
+        ai_model_lbl = ttk.Label(cfg_card, text="", style="Muted.TLabel")
+        ai_model_lbl.pack(anchor=tk.W, pady=(4, 8))
+
+        def refresh_ai_config_display() -> AIConfig:
+            cfg = load_ai_config()
+            pk = cfg.effective_provider()
+            pinfo = PROVIDERS.get(pk, {"label": pk.capitalize(), "model": ""})
+            eff_model = cfg.effective_model()
+            ai_provider_lbl.configure(text=f"Anbieter: {pinfo.get('label', pk)}")
+            ai_model_lbl.configure(text=f"Modell: {eff_model}")
+            if cfg.has_api_key():
+                ai_status_badge.configure(text="🟢 Konfiguriert")
+            else:
+                ai_status_badge.configure(text="🔴 Kein API-Schlüssel")
+            return cfg
+
+        def open_settings_and_refresh() -> None:
+            self.open_ai_settings()
+            refresh_ai_config_display()
+
+        ttk.Button(
+            cfg_card,
+            text="⚙ KI-Einstellungen öffnen…",
+            command=open_settings_and_refresh,
+        ).pack(anchor=tk.W)
+
+        run_card = ttk.LabelFrame(
+            tab_direct,
+            text="Direkte KI-Recherche starten",
+            padding=14,
+            style="Card.TLabelframe",
+        )
+        run_card.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            run_card,
+            text=(
+                "Die angebundene KI erhält alle bekannten Fakten, den optionalen Familienkontext "
+                "sowie deinen Zusatzhinweis und liefert strukturierte Vorschläge mit Quellenangaben "
+                "und Konfidenzstufen. Bestehende Felder werden niemals ungefragt überschrieben – "
+                "du prüfst alle Ergebnisse vor der Übernahme in Tab 3."
+            ),
+            style="Muted.TLabel",
+            wraplength=820,
+            justify=tk.LEFT,
+        ).pack(anchor=tk.W, pady=(0, 14))
+
+        run_btn_row = ttk.Frame(run_card, style="Sidebar.TFrame")
+        run_btn_row.pack(fill=tk.X, pady=(0, 10))
+        start_ai_btn = ttk.Button(
+            run_btn_row,
+            text="🚀 Recherche mit angebundener KI starten",
+            style="Accent.TButton",
+        )
+        start_ai_btn.pack(side=tk.LEFT)
+
+        progress_row = ttk.Frame(run_card, style="Sidebar.TFrame")
+        progress_row.pack(fill=tk.X, pady=(6, 0))
+        direct_status_lbl = ttk.Label(
+            progress_row,
+            text="Bereit für Recherche.",
+            style="Muted.TLabel",
+            wraplength=640,
+            justify=tk.LEFT,
+        )
+        direct_status_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        direct_progress = ttk.Progressbar(
+            progress_row,
+            mode="indeterminate",
+            length=180,
+            style="Horizontal.TProgressbar",
+        )
+
+        # ================================================== TAB 3: Ergebnisse prüfen & importieren (1c)
+        paste_box = ttk.LabelFrame(
+            tab_import,
+            text="KI-Antwort einfügen (JSON oder Markdown-Codeblock)",
+            padding=8,
+            style="Card.TLabelframe",
+        )
+        paste_box.pack(fill=tk.X, pady=(0, 8))
+
+        paste_inner = ttk.Frame(paste_box, style="Sidebar.TFrame")
+        paste_inner.pack(fill=tk.X)
+        paste_text = tk.Text(paste_inner, height=5, wrap=tk.WORD, font=(UI_FONT, 9))
+        self._style_tk_text(paste_text, theme)
+        paste_sb = ttk.Scrollbar(paste_inner, orient=tk.VERTICAL, command=paste_text.yview)
+        paste_text.configure(yscrollcommand=paste_sb.set)
+        paste_text.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        paste_sb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        paste_btns = ttk.Frame(paste_box, style="Sidebar.TFrame")
+        paste_btns.pack(fill=tk.X, pady=(6, 0))
+        parse_status_lbl = ttk.Label(paste_btns, text="", style="Muted.TLabel")
+
+        # Scrollbare Vorschau der Vorschläge
+        preview_box = ttk.LabelFrame(
+            tab_import,
+            text="Vorschläge prüfen & auswählen",
+            padding=6,
+            style="Card.TLabelframe",
+        )
+        preview_box.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+
+        prev_canvas = tk.Canvas(
+            preview_box,
+            highlightthickness=0,
+            bd=0,
+            bg=str(pal["ui_surface"]),
+            yscrollincrement=16,
+        )
+        prev_sb = ttk.Scrollbar(preview_box, orient=tk.VERTICAL, command=prev_canvas.yview)
+        prev_inner = ttk.Frame(prev_canvas, style="Sidebar.TFrame", padding=(6, 4))
+        prev_win = prev_canvas.create_window((0, 0), window=prev_inner, anchor="nw")
+        prev_canvas.configure(yscrollcommand=prev_sb.set)
+        prev_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        prev_sb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        def _update_prev_sr(_e=None) -> None:
+            if prev_canvas.winfo_exists():
+                bbox = prev_canvas.bbox("all")
+                if bbox:
+                    prev_canvas.configure(scrollregion=bbox)
+
+        prev_inner.bind("<Configure>", _update_prev_sr)
+        prev_canvas.bind(
+            "<Configure>",
+            lambda e: (prev_canvas.itemconfigure(prev_win, width=e.width), _update_prev_sr()),
+        )
+
+        def _on_prev_wheel(ev) -> str:
+            if not prev_canvas.winfo_exists():
+                return "break"
+            if getattr(ev, "num", None) == 4:
+                prev_canvas.yview_scroll(-3, "units")
+            elif getattr(ev, "num", None) == 5:
+                prev_canvas.yview_scroll(3, "units")
+            elif getattr(ev, "delta", 0):
+                step = -1 if ev.delta > 0 else 1
+                prev_canvas.yview_scroll(step * 3, "units")
+            return "break"
+
+        def _bind_prev_wheel(_e=None) -> None:
+            prev_canvas.bind_all("<MouseWheel>", _on_prev_wheel)
+            prev_canvas.bind_all("<Button-4>", _on_prev_wheel)
+            prev_canvas.bind_all("<Button-5>", _on_prev_wheel)
+
+        def _unbind_prev_wheel(_e=None) -> None:
+            try:
+                prev_canvas.unbind_all("<MouseWheel>")
+                prev_canvas.unbind_all("<Button-4>")
+                prev_canvas.unbind_all("<Button-5>")
+            except tk.TclError:
+                pass
+
+        prev_canvas.bind("<Enter>", _bind_prev_wheel)
+        prev_canvas.bind("<Leave>", _unbind_prev_wheel)
+
+        # Import-Fußleiste in Tab 3
+        import_footer = ttk.Frame(tab_import, style="Sidebar.TFrame")
+        import_footer.pack(fill=tk.X)
+
+        append_sources_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            import_footer,
+            text="Quellenhinweise in Notizen sichern",
+            variable=append_sources_var,
+            style="Bg.TCheckbutton",
+        ).pack(side=tk.LEFT, padx=(0, 10))
+
+        def _select_all_items() -> None:
+            for v in state["field_vars"]:
+                v.set(True)
+            for v in state["event_vars"]:
+                v.set(True)
+            for v in state["relative_vars"]:
+                v.set(True)
+
+        def _select_safe_defaults() -> None:
+            prop = state.get("proposal")
+            if not isinstance(prop, ResearchProposal):
+                return
+            for v, fs in zip(state["field_vars"], prop.field_suggestions):
+                v.set(bool(fs.default_selected))
+            for v, ev in zip(state["event_vars"], prop.event_suggestions):
+                v.set(bool(ev.default_selected))
+            for v, rel in zip(state["relative_vars"], prop.relative_suggestions):
+                v.set(bool(rel.default_selected))
+
+        def _select_none() -> None:
+            for v in state["field_vars"]:
+                v.set(False)
+            for v in state["event_vars"]:
+                v.set(False)
+            for v in state["relative_vars"]:
+                v.set(False)
+
+        ttk.Button(import_footer, text="Alle", command=_select_all_items).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(import_footer, text="Nur sichere Lücken", command=_select_safe_defaults).pack(
+            side=tk.LEFT, padx=(0, 4)
+        )
+        ttk.Button(import_footer, text="Keine", command=_select_none).pack(side=tk.LEFT, padx=(0, 8))
+
+        apply_import_btn = ttk.Button(
+            import_footer,
+            text="✅ Ausgewählte Daten übernehmen",
+            style="Accent.TButton",
+            state="disabled",
+        )
+        apply_import_btn.pack(side=tk.RIGHT)
+
+        def clear_preview(placeholder: str = "Noch keine Antwort analysiert. Füge oben eine KI-Antwort ein und klicke auf „🔍 Antwort analysieren“.") -> None:
+            for child in prev_inner.winfo_children():
+                child.destroy()
+            state["proposal"] = None
+            state["field_vars"] = []
+            state["event_vars"] = []
+            state["relative_vars"] = []
+            apply_import_btn.configure(state="disabled")
+            ttk.Label(
+                prev_inner,
+                text=placeholder,
+                style="Muted.TLabel",
+                wraplength=820,
+                justify=tk.LEFT,
+            ).pack(anchor=tk.W, padx=6, pady=10)
+            prev_canvas.after_idle(_update_prev_sr)
+
+        def render_proposal(prop: ResearchProposal) -> None:
+            for child in prev_inner.winfo_children():
+                child.destroy()
+            state["proposal"] = prop
+            field_vars: list[tk.BooleanVar] = []
+            event_vars: list[tk.BooleanVar] = []
+            relative_vars: list[tk.BooleanVar] = []
+
+            if prop.summary:
+                sum_frame = ttk.Frame(prev_inner, padding=(8, 6), style="Banner.TFrame")
+                sum_frame.pack(fill=tk.X, pady=(2, 8))
+                ttk.Label(
+                    sum_frame,
+                    text=f"Zusammenfassung: {prop.summary}",
+                    style="Banner.TLabel",
+                    wraplength=820,
+                    justify=tk.LEFT,
+                ).pack(anchor=tk.W)
+
+            # 1) Personendaten
+            if prop.field_suggestions:
+                sec_f = ttk.LabelFrame(
+                    prev_inner,
+                    text=f"Personendaten ({len(prop.field_suggestions)})",
+                    padding=8,
+                    style="Card.TLabelframe",
+                )
+                sec_f.pack(fill=tk.X, pady=(0, 8))
+                for fs in prop.field_suggestions:
+                    var = tk.BooleanVar(value=bool(fs.default_selected))
+                    field_vars.append(var)
+                    item_frame = ttk.Frame(sec_f, style="Sidebar.TFrame")
+                    item_frame.pack(fill=tk.X, pady=(0, 6))
+
+                    row1 = ttk.Frame(item_frame, style="Sidebar.TFrame")
+                    row1.pack(fill=tk.X)
+                    cur_txt = fs.current_value if fs.current_value else "— (leer)"
+                    cb_txt = f"{fs.label}:  {cur_txt}  →  {fs.proposed_value}"
+                    ttk.Checkbutton(
+                        row1,
+                        text=cb_txt,
+                        variable=var,
+                        style="Bg.TCheckbutton",
+                    ).pack(side=tk.LEFT, anchor=tk.W)
+                    ttk.Label(
+                        row1,
+                        text=fs.confidence_badge,
+                        style="Pill.TLabel",
+                    ).pack(side=tk.RIGHT, padx=(6, 0))
+
+                    if fs.would_overwrite:
+                        tk.Label(
+                            item_frame,
+                            text=f"    ⚠️ Überschreibt vorhandenen Wert („{fs.current_value}“) – standardmäßig abgewählt",
+                            fg=str(pal["danger_fg"]),
+                            bg=str(pal["ui_surface"]),
+                            font=(UI_FONT, 8, "bold"),
+                            anchor=tk.W,
+                        ).pack(fill=tk.X, pady=(1, 0))
+
+                    meta_parts: list[str] = []
+                    if fs.source:
+                        meta_parts.append(f"Quelle/Archiv: {fs.source}")
+                    if fs.note:
+                        meta_parts.append(f"Hinweis: {fs.note}")
+                    if meta_parts:
+                        ttk.Label(
+                            item_frame,
+                            text="    " + " · ".join(meta_parts),
+                            style="Muted.TLabel",
+                            wraplength=800,
+                            justify=tk.LEFT,
+                        ).pack(anchor=tk.W, pady=(1, 0))
+
+            # 2) Ereignisse
+            if prop.event_suggestions:
+                sec_e = ttk.LabelFrame(
+                    prev_inner,
+                    text=f"Ereignisse ({len(prop.event_suggestions)})",
+                    padding=8,
+                    style="Card.TLabelframe",
+                )
+                sec_e.pack(fill=tk.X, pady=(0, 8))
+                for ev in prop.event_suggestions:
+                    var = tk.BooleanVar(value=bool(ev.default_selected))
+                    event_vars.append(var)
+                    item_frame = ttk.Frame(sec_e, style="Sidebar.TFrame")
+                    item_frame.pack(fill=tk.X, pady=(0, 6))
+
+                    row1 = ttk.Frame(item_frame, style="Sidebar.TFrame")
+                    row1.pack(fill=tk.X)
+                    ev_bits = [ev.kind]
+                    if ev.date:
+                        ev_bits.append(ev.date)
+                    if ev.place:
+                        ev_bits.append(ev.place)
+                    ttk.Checkbutton(
+                        row1,
+                        text=" · ".join(ev_bits),
+                        variable=var,
+                        style="Bg.TCheckbutton",
+                    ).pack(side=tk.LEFT, anchor=tk.W)
+                    ttk.Label(
+                        row1,
+                        text=ev.confidence_badge,
+                        style="Pill.TLabel",
+                    ).pack(side=tk.RIGHT, padx=(6, 0))
+
+                    meta_parts = []
+                    if ev.note:
+                        meta_parts.append(ev.note)
+                    if ev.source:
+                        meta_parts.append(f"Quelle: {ev.source}")
+                    if meta_parts:
+                        ttk.Label(
+                            item_frame,
+                            text="    " + " · ".join(meta_parts),
+                            style="Muted.TLabel",
+                            wraplength=800,
+                            justify=tk.LEFT,
+                        ).pack(anchor=tk.W, pady=(1, 0))
+
+            # 3) Neu gefundene Verwandte
+            if prop.relative_suggestions:
+                sec_r = ttk.LabelFrame(
+                    prev_inner,
+                    text=f"Neu gefundene Verwandte ({len(prop.relative_suggestions)})",
+                    padding=8,
+                    style="Card.TLabelframe",
+                )
+                sec_r.pack(fill=tk.X, pady=(0, 8))
+                for rel in prop.relative_suggestions:
+                    var = tk.BooleanVar(value=bool(rel.default_selected))
+                    relative_vars.append(var)
+                    item_frame = ttk.Frame(sec_r, style="Sidebar.TFrame")
+                    item_frame.pack(fill=tk.X, pady=(0, 6))
+
+                    row1 = ttk.Frame(item_frame, style="Sidebar.TFrame")
+                    row1.pack(fill=tk.X)
+                    life_bits: list[str] = []
+                    if rel.birth_date or rel.birth_place:
+                        life_bits.append(f"* {' '.join(x for x in (rel.birth_date, rel.birth_place) if x)}")
+                    if rel.death_date or rel.death_place:
+                        life_bits.append(f"† {' '.join(x for x in (rel.death_date, rel.death_place) if x)}")
+                    life_str = f"  ({', '.join(life_bits)})" if life_bits else ""
+                    ttk.Checkbutton(
+                        row1,
+                        text=f"{rel.relation_label}: {rel.full_name}{life_str}",
+                        variable=var,
+                        style="Bg.TCheckbutton",
+                    ).pack(side=tk.LEFT, anchor=tk.W)
+                    ttk.Label(
+                        row1,
+                        text=rel.confidence_badge,
+                        style="Pill.TLabel",
+                    ).pack(side=tk.RIGHT, padx=(6, 0))
+
+                    if rel.source:
+                        ttk.Label(
+                            item_frame,
+                            text=f"    Quelle: {rel.source}",
+                            style="Muted.TLabel",
+                            wraplength=800,
+                            justify=tk.LEFT,
+                        ).pack(anchor=tk.W, pady=(1, 0))
+
+            # 4) Recherche- & Archiv-Tipps (read-only)
+            if prop.archive_tips:
+                sec_t = ttk.LabelFrame(
+                    prev_inner,
+                    text=f"Recherche- & Archiv-Tipps ({len(prop.archive_tips)})",
+                    padding=8,
+                    style="Card.TLabelframe",
+                )
+                sec_t.pack(fill=tk.X, pady=(0, 4))
+                for tip in prop.archive_tips:
+                    ttk.Label(
+                        sec_t,
+                        text=f"• {tip}",
+                        style="Sidebar.TLabel",
+                        wraplength=810,
+                        justify=tk.LEFT,
+                    ).pack(anchor=tk.W, pady=(0, 3))
+
+            if prop.total_suggestions == 0 and not prop.archive_tips:
+                ttk.Label(
+                    prev_inner,
+                    text="Die KI hat keine neuen Daten-Vorschläge geliefert.",
+                    style="Muted.TLabel",
+                ).pack(anchor=tk.W, padx=6, pady=10)
+
+            state["field_vars"] = field_vars
+            state["event_vars"] = event_vars
+            state["relative_vars"] = relative_vars
+            has_any = bool(field_vars or event_vars or relative_vars)
+            apply_import_btn.configure(state="normal" if has_any else "disabled")
+            parse_status_lbl.configure(
+                text=f"{prop.total_suggestions} Vorschläge erkannt ({len(prop.archive_tips)} Archiv-Tipps)."
+            )
+            prev_canvas.yview_moveto(0.0)
+            prev_canvas.after_idle(_update_prev_sr)
+
+        def parse_pasted_response(raw_override: str | None = None, *, silent: bool = False) -> ResearchProposal | None:
+            pid = state.get("person_id")
+            if not pid or pid not in self.tree.persons:
+                return None
+            if raw_override is not None:
+                paste_text.delete("1.0", tk.END)
+                paste_text.insert("1.0", raw_override)
+            raw = paste_text.get("1.0", tk.END).strip()
+            if not raw:
+                if not silent:
+                    messagebox.showinfo(
+                        "KI-Recherche",
+                        "Bitte zuerst die Antwort der KI in das Textfeld einfügen.",
+                        parent=dlg,
+                    )
+                return None
+            try:
+                prop = parse_research_response(raw, self.tree, str(pid))
+            except ValueError as exc:
+                parse_status_lbl.configure(text=f"Analyse fehlgeschlagen: {exc}")
+                if not silent:
+                    messagebox.showerror(
+                        "Antwort konnte nicht gelesen werden",
+                        f"Die eingefügte KI-Antwort enthielt kein gültiges JSON-Format.\n\nDetails:\n{exc}",
+                        parent=dlg,
+                    )
+                return None
+            render_proposal(prop)
+            return prop
+
+        def paste_from_clipboard() -> None:
+            try:
+                clip = dlg.clipboard_get()
+            except tk.TclError:
+                return
+            if clip:
+                paste_text.delete("1.0", tk.END)
+                paste_text.insert("1.0", clip)
+
+        def clear_paste() -> None:
+            paste_text.delete("1.0", tk.END)
+            parse_status_lbl.configure(text="")
+            clear_preview()
+
+        ttk.Button(
+            paste_btns,
+            text="🔍 Antwort analysieren",
+            command=parse_pasted_response,
+            style="Accent.TButton",
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(
+            paste_btns,
+            text="📋 Aus Zwischenablage einfügen",
+            command=paste_from_clipboard,
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(paste_btns, text="Leeren", command=clear_paste).pack(side=tk.LEFT, padx=(0, 10))
+        parse_status_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        def apply_selected_proposals(*, silent: bool = False) -> dict | None:
+            prop = state.get("proposal")
+            pid = state.get("person_id")
+            if not isinstance(prop, ResearchProposal) or not pid or pid not in self.tree.persons:
+                return None
+            sel_fields = [i for i, v in enumerate(state["field_vars"]) if v.get()]
+            sel_events = [i for i, v in enumerate(state["event_vars"]) if v.get()]
+            sel_rels = [i for i, v in enumerate(state["relative_vars"]) if v.get()]
+            if not (sel_fields or sel_events or sel_rels):
+                if not silent:
+                    messagebox.showinfo(
+                        "KI-Recherche",
+                        "Es sind keine Vorschläge ausgewählt. Bitte mindestens ein Häkchen setzen.",
+                        parent=dlg,
+                    )
+                return None
+
+            self._push_undo()
+            result = apply_research_proposal(
+                self.tree,
+                str(pid),
+                prop,
+                selected_fields=sel_fields,
+                selected_events=sel_events,
+                selected_relatives=sel_rels,
+                append_sources_to_notes=bool(append_sources_var.get()),
+            )
+            self._build_editor()
+            self.redraw(apply_first=False)
+            self._update_title()
+            self.set_status(result.get("summary_text", "KI-Recherche-Ergebnisse übernommen."))
+
+            # Dialog-Zustand aktualisieren (Lücken-Übersicht, Personenliste, Prompt, Archiv-Links)
+            populate_persons(keep_pid=str(pid))
+            clear_preview("✅ Ausgewählte Daten wurden in den Stammbaum übernommen (Strg+Z macht die Übernahme rückgängig).")
+            if not silent:
+                messagebox.showinfo(
+                    "Daten übernommen",
+                    f"{result.get('summary_text', 'Änderungen wurden gespeichert.')}\n\n"
+                    "Tipp: Mit Strg+Z (Rückgängig) kannst du die Übernahme jederzeit wieder zurücksetzen.",
+                    parent=dlg,
+                )
+            return result
+
+        apply_import_btn.configure(command=apply_selected_proposals)
+
+        # -------------------------------------------------- Hintergrund-Recherche (Tab 2)
+        def _stop_direct_progress(msg: str = "") -> None:
+            state["busy"] = False
+            tid = state.get("timer_id")
+            if tid is not None:
+                try:
+                    dlg.after_cancel(tid)
+                except Exception:
+                    pass
+                state["timer_id"] = None
+            try:
+                if dlg.winfo_exists():
+                    direct_progress.stop()
+                    direct_progress.pack_forget()
+                    direct_status_lbl.configure(text=msg)
+                    start_ai_btn.configure(state="normal")
+            except tk.TclError:
+                pass
+
+        def _tick_direct_timer(req_token: int, provider_label: str) -> None:
+            if not state["busy"] or state["token"] != req_token:
+                return
+            try:
+                if not dlg.winfo_exists():
+                    return
+                elapsed = int(max(0.0, time.monotonic() - float(state["started_at"])))
+                direct_status_lbl.configure(
+                    text=f"Recherche mit {provider_label} läuft … ({elapsed} s)"
+                )
+                state["timer_id"] = dlg.after(
+                    500, lambda: _tick_direct_timer(req_token, provider_label)
+                )
+            except tk.TclError:
+                pass
+
+        def start_direct_research() -> None:
+            if state["busy"]:
+                return
+            pid = state.get("person_id")
+            if not pid or pid not in self.tree.persons:
+                return
+            cfg = refresh_ai_config_display()
+            if not cfg.has_api_key():
+                if messagebox.askyesno(
+                    "KI nicht konfiguriert",
+                    "Es ist noch kein API-Schlüssel für die angebundene KI hinterlegt.\n\n"
+                    "Möchtest du jetzt die KI-Einstellungen öffnen?",
+                    parent=dlg,
+                ):
+                    open_settings_and_refresh()
+                return
+
+            req_token = int(state["token"]) + 1
+            state["token"] = req_token
+            state["busy"] = True
+            state["started_at"] = time.monotonic()
+            prov_key = cfg.effective_provider()
+            prov_label = PROVIDERS.get(prov_key, {}).get("label", prov_key.capitalize())
+
+            start_ai_btn.configure(state="disabled")
+            direct_progress.pack(side=tk.RIGHT, padx=(8, 0))
+            direct_progress.start(14)
+            _tick_direct_timer(req_token, prov_label)
+
+            tree_snapshot = FamilyTree.from_dict(self.tree.to_dict())
+            hint_val = hint_var.get().strip()
+            inc_rel = bool(include_rel_var.get())
+            inc_ev = bool(include_ev_var.get())
+            target_pid = str(pid)
+
+            def _worker() -> None:
+                prop_res: ResearchProposal | None = None
+                err_res: Exception | None = None
+                try:
+                    prop_res = run_ai_research(
+                        tree_snapshot,
+                        target_pid,
+                        cfg,
+                        custom_hint=hint_val,
+                        include_relatives=inc_rel,
+                        include_events=inc_ev,
+                    )
+                except Exception as exc:
+                    err_res = exc
+
+                def _finish() -> None:
+                    if state["token"] != req_token:
+                        return
+                    elapsed = int(max(0.0, time.monotonic() - float(state["started_at"])))
+                    if err_res is not None:
+                        err_msg = str(err_res)
+                        is_timeout = "timeout" in err_msg.lower() or "timed out" in err_msg.lower() or "zeitüberschreitung" in err_msg.lower()
+                        status_txt = (
+                            f"Zeitüberschreitung nach {elapsed} s – bitte erneut versuchen oder Tab 1 (Prompt kopieren) nutzen."
+                            if is_timeout
+                            else f"Fehler nach {elapsed} s – siehe Meldung."
+                        )
+                        _stop_direct_progress(status_txt)
+                        try:
+                            if dlg.winfo_exists():
+                                messagebox.showerror(
+                                    "KI-Recherche fehlgeschlagen",
+                                    f"Die Anfrage an {prov_label} konnte nicht abgeschlossen werden:\n\n{err_msg}",
+                                    parent=dlg,
+                                )
+                        except tk.TclError:
+                            pass
+                        return
+
+                    if isinstance(prop_res, ResearchProposal):
+                        _stop_direct_progress(
+                            f"Fertig in {elapsed} s: {prop_res.total_suggestions} Vorschläge geladen."
+                        )
+                        try:
+                            if dlg.winfo_exists():
+                                if prop_res.raw_response:
+                                    paste_text.delete("1.0", tk.END)
+                                    paste_text.insert("1.0", prop_res.raw_response)
+                                render_proposal(prop_res)
+                                nb.select(tab_import)
+                        except tk.TclError:
+                            pass
+                    else:
+                        _stop_direct_progress("Keine Ergebnisse erhalten.")
+
+                try:
+                    if dlg.winfo_exists():
+                        dlg.after(0, _finish)
+                except tk.TclError:
+                    pass
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        start_ai_btn.configure(command=start_direct_research)
+
+        # -------------------------------------------------- Personen-Auswahl, Lücken & Archiv-Bar
+        def refresh_archive_bar(pid: str) -> None:
+            for child in archive_btns_frame.winfo_children():
+                child.destroy()
+            p = self.tree.persons.get(pid)
+            if p is None:
+                return
+            for item in build_archive_search_urls(p):
+                url = str(item.get("url", ""))
+                name = str(item.get("name", "Archiv"))
+                desc = str(item.get("description", name))
+                btn = ttk.Button(
+                    archive_btns_frame,
+                    text=name,
+                    command=lambda u=url: webbrowser.open(u),
+                    style="Quick.TButton",
+                )
+                btn.pack(side=tk.LEFT, padx=(0, 4))
+                _Tooltip(btn, lambda d=desc: d, palette_fn=pal_fn)
+
+        def refresh_gaps_and_prompt() -> None:
+            pid = state.get("person_id")
+            if not pid or pid not in self.tree.persons:
+                return
+            missing = find_missing_fields(self.tree, str(pid))
+            if missing:
+                labels = [str(m.get("label", m.get("field", ""))) for m in missing]
+                gaps_lbl.configure(
+                    text=f"Lücken-Übersicht ({len(missing)}): " + ", ".join(labels)
+                )
+            else:
+                gaps_lbl.configure(text="Lücken-Übersicht: ✅ Alle wichtigen Basisdaten sind bereits vorhanden.")
+            refresh_prompt()
+            refresh_archive_bar(str(pid))
+
+        def populate_persons(keep_pid: str | None = None) -> None:
+            candidates = rank_research_candidates(self.tree, limit=max(len(self.tree.persons), 1))
+            label_to_id: dict[str, str] = {}
+            id_to_label: dict[str, str] = {}
+            values: list[str] = []
+            for cand in candidates:
+                cid = str(cand["person_id"])
+                name = str(cand["name"])
+                span = str(cand.get("life_span", "")).strip()
+                m_cnt = int(cand.get("missing_count", 0))
+                span_part = f" ({span})" if span else ""
+                gap_part = f" — {m_cnt} Lücken" if m_cnt > 1 else (" — 1 Lücke" if m_cnt == 1 else " — vollständig")
+                lbl = f"{name}{span_part}{gap_part}"
+                # Eindeutigkeit sicherstellen
+                if lbl in label_to_id:
+                    lbl = f"{lbl} [{cid[:6]}]"
+                label_to_id[lbl] = cid
+                id_to_label[cid] = lbl
+                values.append(lbl)
+
+            # Vollständige Personen (0 Lücken) ebenfalls im Dropdown anzeigen
+            remaining = [
+                p for pid, p in self.tree.persons.items() if pid not in id_to_label
+            ]
+            remaining.sort(key=lambda p: p.full_name().lower())
+            for p in remaining:
+                cid = p.id
+                name = p.full_name()
+                span = p.life_span().strip()
+                span_part = f" ({span})" if span else ""
+                lbl = f"{name}{span_part} — vollständig"
+                if lbl in label_to_id:
+                    lbl = f"{lbl} [{cid[:6]}]"
+                label_to_id[lbl] = cid
+                id_to_label[cid] = lbl
+                values.append(lbl)
+
+            state["label_to_id"] = label_to_id
+            state["id_to_label"] = id_to_label
+            person_cb.configure(values=values)
+
+            chosen_pid = keep_pid
+            if not chosen_pid or chosen_pid not in id_to_label:
+                if self.selected_id and self.selected_id in id_to_label:
+                    chosen_pid = self.selected_id
+                elif values:
+                    chosen_pid = label_to_id[values[0]]
+            if chosen_pid and chosen_pid in id_to_label:
+                state["person_id"] = chosen_pid
+                person_var.set(id_to_label[chosen_pid])
+                refresh_gaps_and_prompt()
+
+        def on_person_selected(_e=None) -> None:
+            lbl = person_var.get()
+            pid = state["label_to_id"].get(lbl)
+            if pid and pid != state.get("person_id"):
+                state["person_id"] = pid
+                clear_preview()
+                refresh_gaps_and_prompt()
+
+        def on_hint_changed(_e=None) -> None:
+            prev_tid = state.get("hint_timer_id")
+            if prev_tid is not None:
+                try:
+                    dlg.after_cancel(prev_tid)
+                except Exception:
+                    pass
+            state["hint_timer_id"] = dlg.after(220, refresh_prompt)
+
+        person_cb.bind("<<ComboboxSelected>>", on_person_selected)
+        hint_ent.bind("<KeyRelease>", on_hint_changed)
+        include_rel_var.trace_add("write", lambda *_a: refresh_prompt())
+        include_ev_var.trace_add("write", lambda *_a: refresh_prompt())
+
+        def _on_close() -> None:
+            state["token"] = int(state["token"]) + 1
+            state["busy"] = False
+            for k in ("timer_id", "copy_timer_id", "hint_timer_id"):
+                tid = state.get(k)
+                if tid is not None:
+                    try:
+                        dlg.after_cancel(tid)
+                    except Exception:
+                        pass
+            _unbind_prev_wheel()
+            dlg.destroy()
+
+        close_btn.configure(command=_on_close)
+        dlg.protocol("WM_DELETE_WINDOW", _on_close)
+
+        # Initialisieren
+        refresh_ai_config_display()
+        clear_preview()
+        populate_persons(keep_pid=person_id)
+
+        # Programmatische Schnittstelle für Tests & Automation
+        dlg._research_api = {
+            "notebook": nb,
+            "get_person_id": lambda: state.get("person_id"),
+            "select_person": lambda pid: populate_persons(keep_pid=pid),
+            "set_hint": lambda txt: (hint_var.set(txt), refresh_prompt()),
+            "get_prompt": lambda: prompt_text.get("1.0", tk.END).strip(),
+            "parse_response": lambda raw, silent=True: parse_pasted_response(raw, silent=silent),
+            "get_proposal": lambda: state.get("proposal"),
+            "get_field_vars": lambda: list(state["field_vars"]),
+            "get_event_vars": lambda: list(state["event_vars"]),
+            "get_relative_vars": lambda: list(state["relative_vars"]),
+            "apply_selected": lambda silent=True: apply_selected_proposals(silent=silent),
+            "tokens": tokens,
+        }
         return dlg
 
     # ---------------------------------------------------------- Design/Hintergrund

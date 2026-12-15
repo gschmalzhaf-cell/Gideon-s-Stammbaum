@@ -1,6 +1,6 @@
 ; Inno Setup 6 Installationsskript für Gideon's Stammbaum (Windows)
 #ifndef MyAppVersion
-  #define MyAppVersion "1.8.0"
+  #define MyAppVersion "1.9.0"
 #endif
 
 #define MyAppName "Gideon's Stammbaum"

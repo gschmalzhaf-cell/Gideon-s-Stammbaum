@@ -4,11 +4,20 @@ Windows-Desktop-Software zum einfachen Erfassen, Gestalten und Drucken des eigen
 
 ## Installation unter Windows (empfohlen)
 
-1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.8.0.exe`** herunterladen.
+1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.9.0.exe`** herunterladen.
 2. Doppelklicken und dem Installations-Assistenten folgen (keine Python-Installation und standardmäßig keine Administratorrechte nötig).
 3. Über das Startmenü oder die Desktop-Verknüpfung starten.
 
 Alternativ steht im Release auch eine **Portable-ZIP-Version** bereit (einfach entpacken und `GideonsStammbaum.exe` starten).
+
+## Neu in Version 1.9.0
+
+- **🔍 KI-Recherche (fehlende Daten finden & prüfen)**:
+  - Neuer 3-Tab-Dialog **„🔍 KI-Recherche (fehlende Daten suchen)…“** (über *KI-Assistent*, *Werkzeuge*, Werkzeugleiste sowie als 1-Klick-Button direkt im Personen-Inspektor) mit automatischer **Lücken-Übersicht** (fehlende Lebensdaten, Orte, Beruf, Eltern), optionalem **Zusatzhinweis** und wählbarem Familienkontext.
+  - **Prompt für beliebige KI (Copy & Paste)**: Erzeugt live einen strukturierten deutschen Recherche-Prompt inkl. Anti-Halluzinations- & Quellenregeln und kompaktem JSON-Schema zum Einfügen in ChatGPT, Claude, Gemini, Perplexity oder Mistral.
+  - **Angebundene KI direkt aus der App**: Startet die Recherche per 1-Klick über den konfigurierten KI-Anbieter (Mistral / Gemini / Antigravity) im Hintergrund-Thread mit Fortschrittsbalken & Laufzeitanzeige und lädt die Ergebnisse direkt in die Prüfansicht.
+  - **Sicherer Import mit Überschreibschutz & Undo**: Strukturierte Vorschau aller gefundenen Personendaten, Ereignisse, neuen Verwandten (Eltern, Partner, Kinder, Geschwister) und Archiv-Tipps mit Konfidenz-Ampel (`🟢 sicher` / `🟡 wahrscheinlich` / `🔴 unsicher`), Quellenangabe, optionaler Sicherung der Quellenhinweise in den Notizen (`[KI-Recherche] Quelle: …`) und vollem Rückgängig/Undo. Bestehende Werte werden niemals automatisch überschrieben (`⚠️ Überschreibt vorhandenen Wert`, standardmäßig abgewählt).
+  - **1-Klick Archiv-Suche**: Direkt-Links mit vorausgefüllten Suchparametern für **FamilySearch**, **CompGen / GEDBAS**, **Matricula Online**, **Archion**, **Find a Grave** und **Wikipedia (DE)**.
 
 ## Neu in Version 1.8.0
 
@@ -170,6 +179,7 @@ pythonw main.py
     Hochzeitsjubiläen (inkl. Namen wie Silber-/Goldhochzeit) mit **saisonalem, druckbarem
     HTML-Geburtstagskalender** (`❄️`/`🌸`/`☀️`/`🍂`) und **`.ics`-Export**.
 - **KI-Assistent (Mistral / Gemini / Antigravity + Offline-Designgenerator)**:
+  - **KI-Recherche**: Erkennt fehlende Daten einer Person, erzeugt einen strukturierten Recherche-Prompt für beliebige KIs (oder startet die angebundene KI direkt), importiert Ergebnisse selektiv mit Überschreibschutz, Quellen-Notizen & Undo und bietet 1-Klick-Archivlinks (FamilySearch, CompGen, Matricula, Archion, Find a Grave, Wikipedia).
   - **KI-Designvorschlag**: Schlägt passend zu Familiennamen, Orten und Anlass ein
     maßgeschneidertes Design mit Farbpalette, Motto, Monogramm und Layout vor (online mit
     KI oder sofort offline).
@@ -194,20 +204,21 @@ assets/                  App-Icons & botanische Heritage-Illustrationen (icon.ic
 packaging/installer.iss  Inno-Setup-Skript für den Windows-Installer
 stammbaum/
   __init__.py            Version, App-Metadaten & gemeinsame PyInstaller/Dev-Ressourcenauflösung
-  app.py                 Tkinter-GUI (Familienatelier, Karte mit Minimap & Dekor, 17 Themes, 4 Layouts, KI-Design, Tab-Editor, Dialoge)
+  app.py                 Tkinter-GUI (Familienatelier, Karte mit Minimap & Dekor, 17 Themes, 4 Layouts, KI-Design, KI-Recherche, Tab-Editor, Dialoge)
   model.py               Datenmodell, flexible Beziehungen, Teilbaum-Filter & atomares JSON-Speichern
   layout.py              Klassisch-, Lebensbaum-, Horizontal-, Radial-, Ahnen- & Sanduhr-Layout + Seiten-Splitter
   pdfexport.py           PDF- & SVG-Export (Familienbuch mit Bildern/Versen & Familienalbum, Generationen, Poster, Kacheln, Heritage-Artwork, Kurven)
   htmlexport.py          Druckfertiges HTML-Familienbuch mit illustriertem Deckblatt, Inline-SVG-Baum & Polaroid-Karten
   analysis.py            Verwandtschaftsrechner, Plausibilitätsprüfung & saisonaler Geburtstagskalender
   ai_assistant.py        KI-Bridge (Mistral/Gemini/Antigravity mit Retry/Backoff), KI-Designvorschlag & HTML-Familienchronik
+  ai_research.py         KI-Recherche-Engine (Lücken-Scanner, Prompt-Builder, JSON-Parser mit Überschreibschutz, selektiver Import & Archiv-Links)
   bundle.py              Portables Medien-Paket (.stammbaum.zip) Export & Import (inkl. Ereignis-Bilder & Zip-Bomb-Schutz)
   gedcom.py              GEDCOM-Import/Export (inkl. Beziehungs-/Kind-Typen & Verse)
   crypto.py              Kennwortschutz (PBKDF2 + HMAC)
   stats.py               Statistik + Zeitstrahl
   i18n.py                Sprachpakete (Deutsch/Englisch)
   themes.py              17 Designs, Theme-Tokens, 5 Kartenstile, 7 Artworks, 4 Layouts, Custom-Themes & Seitenformate
-tests/                   Unit-Tests (test_core.py, test_ai_assistant.py, test_export_update.py, test_tech_updates.py, test_family_cleanup.py, test_book_export.py)
+tests/                   Unit-Tests (test_core.py, test_ai_assistant.py, test_ai_research.py, test_export_update.py, test_tech_updates.py, test_family_cleanup.py, test_book_export.py)
 examples/                Beispiel-Stammbaum (Musterfamilie)
 ```
 
