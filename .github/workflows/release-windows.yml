@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release-Version (z. B. 1.7.0)"
+        description: "Release-Version (z. B. 1.8.0)"
         required: false
-        default: "1.7.0"
+        default: "1.8.0"
 
 permissions:
   contents: write
@@ -29,7 +29,7 @@ jobs:
             $version = $tag.TrimStart("v")
           } else {
             $version = "${{ inputs.version }}"
-            if (-not $version) { $version = "1.7.0" }
+            if (-not $version) { $version = "1.8.0" }
             $tag = "v$version"
           }
           echo "version=$version" >> $env:GITHUB_OUTPUT
@@ -131,6 +131,11 @@ jobs:
 
           ### Alternative: Portable Version
           - **``Gideons-Stammbaum-$ver-Windows-Portable.zip``** entpacken und ``GideonsStammbaum.exe`` direkt starten.
+
+          ### Neu in v1.8.0
+          - **Partnerschaften verwalten & leere Einträge löschen:** Neuer Dialog **„Partnerschaften verwalten…“** (über *Bearbeiten*, *Werkzeuge*, Inspektor & Plausibilitätsprüfung) zeigt alle Partnerschaften inkl. leerer/partnerloser Einträge mit **„🗑 Partnerschaft löschen“** (Personen bleiben erhalten, inkl. Undo) und Ein-Klick-Bereinigung **„✨ Leere Partnerschaften bereinigen“**. Zusätzlich verhindert ein Fix im Datenmodell künftig leere Partnerschafts-Leichen beim Löschen von Personen oder Lösen des letzten Kindes, und die Plausibilitätsprüfung meldet bestehende leere Einträge gezielt.
+          - **Wählbare Buchformate für PDF- & HTML-Familienbuch:** 8 vorkonfigurierte Buchformate direkt im Druck- & Familienbuch-Dialog (A4 Quer/Hoch, A5 Hoch/Quer, A3 Großformat, Fotobuch Quadratisch 210 × 210 mm, US Letter Quer/Hoch) mit exakten PDF-Seitenmaßen und formatangepasstem HTML-``@page``-Drucklayout.
+          - **Dynamisches, immer lesbares Stammbaum-Layout:** Mehrstufige Abstandskompression vor Schriftverkleinerung, garantierte Mindestschriftgröße im PDF-Export und formatabhängige, layout-verifizierte Seitenaufteilung (z. B. A5 vs. A3) mit wählbarem Anpassungsmodus (*Dynamisch lesbar auf Seiten aufteilen*, *Alles optimal auf eine Seite anpassen*, *Nach Generationen*, *Poster-Kacheln*).
 
           ### Neu in v1.7.0
           - **Neues botanisches Heritage-Artwork & App-Icon-Set:** 7 abgestimmte Illustrationen in ``assets/`` (neues App-Icon ``icon.ico``/``icon.png``, Familienwappen ``crest.png``, Aquarell-Willkommensbanner ``gui_banner.png``, Kupferstich-Lebensbaum-Wasserzeichen ``tree_watermark.png``, gespiegelte Eck-Ornamente ``corner_ornament.png`` und Buchdeckel-Medaillon ``book_cover_art.png``) – automatisch im Windows-Installer und der Portable-ZIP enthalten.

@@ -26,9 +26,22 @@ from html import escape as html_escape
 from pathlib import Path
 
 from . import layout as _layout_mod
-from .layout import BOX_H, BOX_W, Edge, Layout, layout_for_view
+from .layout import (
+    BOX_H,
+    BOX_W,
+    MIN_READABLE_NAME_FS,
+    MIN_READABLE_SCALE,
+    MIN_READABLE_SUB_FS,
+    Edge,
+    Layout,
+    layout_dynamic,
+    layout_for_view,
+    measure_layout_fit,
+    split_tree_into_pages,
+)
 from .model import FamilyTree
 from .themes import (
+    MM_TO_PT,
     PAGE_SIZES,
     RELATION_VISUALS,
     get_theme,
@@ -46,6 +59,160 @@ except ImportError:  # pragma: no cover - optional dependency
 # Kubische Bézier-Konstante für 90°-Kreisbögen: 4 * (sqrt(2) - 1) / 3
 _KAPPA = 0.5522847498
 _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
+
+# ---------------------------------------------------------------------------
+# Buchformate & Dynamische Seitenanpassung (Export 2a / 2b)
+# ---------------------------------------------------------------------------
+
+DEFAULT_BOOK_FORMAT = "a4_landscape"
+
+BOOK_FORMATS: dict[str, dict] = {
+    "a4_landscape": {
+        "key": "a4_landscape",
+        "label": "A4 Querformat (297 × 210 mm) – Klassisches Familienbuch",
+        "short_label": "A4 Querformat",
+        "width_mm": 297.0,
+        "height_mm": 210.0,
+        "width_pt": round(297.0 * MM_TO_PT, 2),
+        "height_pt": round(210.0 * MM_TO_PT, 2),
+        "orientation": "landscape",
+        "margin_mm": 12.0,
+        "margin_pt": 30.0,
+        "category": "standard",
+    },
+    "a4_portrait": {
+        "key": "a4_portrait",
+        "label": "A4 Hochformat (210 × 297 mm) – Hochkant-Chronik",
+        "short_label": "A4 Hochformat",
+        "width_mm": 210.0,
+        "height_mm": 297.0,
+        "width_pt": round(210.0 * MM_TO_PT, 2),
+        "height_pt": round(297.0 * MM_TO_PT, 2),
+        "orientation": "portrait",
+        "margin_mm": 12.0,
+        "margin_pt": 30.0,
+        "category": "standard",
+    },
+    "a5_portrait": {
+        "key": "a5_portrait",
+        "label": "A5 Hochformat (148 × 210 mm) – Kompaktes Taschenbuch",
+        "short_label": "A5 Hochformat",
+        "width_mm": 148.0,
+        "height_mm": 210.0,
+        "width_pt": round(148.0 * MM_TO_PT, 2),
+        "height_pt": round(210.0 * MM_TO_PT, 2),
+        "orientation": "portrait",
+        "margin_mm": 10.0,
+        "margin_pt": 22.0,
+        "category": "compact",
+    },
+    "a5_landscape": {
+        "key": "a5_landscape",
+        "label": "A5 Querformat (210 × 148 mm) – Quer-Büchlein",
+        "short_label": "A5 Querformat",
+        "width_mm": 210.0,
+        "height_mm": 148.0,
+        "width_pt": round(210.0 * MM_TO_PT, 2),
+        "height_pt": round(148.0 * MM_TO_PT, 2),
+        "orientation": "landscape",
+        "margin_mm": 10.0,
+        "margin_pt": 22.0,
+        "category": "compact",
+    },
+    "a3_landscape": {
+        "key": "a3_landscape",
+        "label": "A3 Querformat (420 × 297 mm) – Großformat-Chronik",
+        "short_label": "A3 Querformat",
+        "width_mm": 420.0,
+        "height_mm": 297.0,
+        "width_pt": round(420.0 * MM_TO_PT, 2),
+        "height_pt": round(297.0 * MM_TO_PT, 2),
+        "orientation": "landscape",
+        "margin_mm": 14.0,
+        "margin_pt": 34.0,
+        "category": "large",
+    },
+    "square_21": {
+        "key": "square_21",
+        "label": "Fotobuch Quadratisch (210 × 210 mm)",
+        "short_label": "Fotobuch 21×21 cm",
+        "width_mm": 210.0,
+        "height_mm": 210.0,
+        "width_pt": round(210.0 * MM_TO_PT, 2),
+        "height_pt": round(210.0 * MM_TO_PT, 2),
+        "orientation": "square",
+        "margin_mm": 11.0,
+        "margin_pt": 26.0,
+        "category": "photobook",
+    },
+    "letter_landscape": {
+        "key": "letter_landscape",
+        "label": "US Letter Querformat (279 × 216 mm)",
+        "short_label": "US Letter Querformat",
+        "width_mm": 279.4,
+        "height_mm": 215.9,
+        "width_pt": 792.0,
+        "height_pt": 612.0,
+        "orientation": "landscape",
+        "margin_mm": 12.0,
+        "margin_pt": 30.0,
+        "category": "us",
+    },
+    "letter_portrait": {
+        "key": "letter_portrait",
+        "label": "US Letter Hochformat (216 × 279 mm)",
+        "short_label": "US Letter Hochformat",
+        "width_mm": 215.9,
+        "height_mm": 279.4,
+        "width_pt": 612.0,
+        "height_pt": 792.0,
+        "orientation": "portrait",
+        "margin_mm": 12.0,
+        "margin_pt": 30.0,
+        "category": "us",
+    },
+}
+
+BOOK_FIT_MODES: dict[str, str] = {
+    "auto": "Dynamisch lesbar auf Seiten aufteilen (empfohlen)",
+    "single_page": "Alles optimal auf eine Seite anpassen",
+    "generations": "Nach Generationen aufteilen (lesbar)",
+    "tile": "Poster-Kacheln mit Schnittmarken",
+}
+
+
+def get_book_format(book_format: str | None = DEFAULT_BOOK_FORMAT) -> dict:
+    """Liefert die Buchformat-Spezifikation per Key oder Anzeige-Label (Fallback: a4_landscape)."""
+    if not book_format:
+        return dict(BOOK_FORMATS[DEFAULT_BOOK_FORMAT])
+    key = str(book_format).strip()
+    if key in BOOK_FORMATS:
+        return dict(BOOK_FORMATS[key])
+    low = key.casefold()
+    for spec in BOOK_FORMATS.values():
+        if spec["key"].casefold() == low or spec["label"].casefold() == low or spec["short_label"].casefold() == low:
+            return dict(spec)
+    return dict(BOOK_FORMATS[DEFAULT_BOOK_FORMAT])
+
+
+def compute_printable_tree_area(
+    page_size: tuple[float, float],
+    margin: float = 30.0,
+    has_motto: bool = False,
+    has_memories: bool = False,
+) -> tuple[float, float]:
+    """Berechnet die nutzbare Stammbaum-Fläche (avail_w, avail_h) in PDF-Punkten."""
+    pw, ph = float(page_size[0]), float(page_size[1])
+    header_h = (48.0 if has_motto else 38.0) + 10.0
+    legend_h = 24.0
+    avail_w = max(pw - 2.0 * margin, 50.0)
+    full_avail_h = max(ph - 2.0 * margin - header_h - legend_h, 50.0)
+    if has_memories and full_avail_h >= 150.0:
+        memories_h = max(84.0, min(168.0, full_avail_h * 0.25))
+        avail_h = max(full_avail_h - memories_h - 8.0, 50.0)
+    else:
+        avail_h = full_avail_h
+    return avail_w, avail_h
 
 
 def _hex_to_rgb(color: str) -> tuple[float, float, float]:
@@ -2696,7 +2863,7 @@ def _draw_layout(
                     text_left = px_cx + pr + 5 * scale
                     has_photo_drawn = True
 
-        if not has_photo_drawn and w >= 72.0 and c_h >= 22.0:
+        if not has_photo_drawn and w >= 112.0 and c_h >= 34.0:
             av_r = min(c_h * 0.32, 13.0 * scale)
             if av_r >= 5.5:
                 av_cx = c_left + 4.5 * scale + av_r
@@ -2706,16 +2873,17 @@ def _draw_layout(
                 pdf.circle(av_cx, av_cy, av_r, fill=av_fill, stroke=bar_color, lw=max(0.55, 0.9 * scale))
                 if av_r >= 8.0:
                     pdf.circle(av_cx, av_cy, av_r - 1.8 * scale, stroke=inner_ring, lw=max(0.35, 0.45 * scale))
-                init_fs = max(5.2, av_r * 0.82)
+                init_fs = max(6.5, av_r * 0.85)
                 init_col = theme["text"] if theme.get("is_dark") else bar_color
                 pdf.text_centered(av_cx, av_cy - init_fs * 0.34, _person_initials(p), init_fs, init_col, bold=True, serif=True, max_width=av_r * 1.9)
                 text_left = av_cx + av_r + 4.5 * scale
 
-        text_w = max((left + w - 5 * scale) - text_left, 24 * scale)
+        text_w = max((left + w - 4.5 * scale) - text_left, 24 * scale)
         text_cx = text_left + text_w / 2
 
-        name_fs = max(5.8, 9.4 * scale)
-        sub_fs = max(4.8, 7.3 * scale)
+        # Strikte Lesbarkeits-Untergrenze: Namen mindestens MIN_READABLE_NAME_FS (6.8 pt)
+        name_fs = max(MIN_READABLE_NAME_FS, min(12.5, 10.0 * scale))
+        sub_fs = max(MIN_READABLE_SUB_FS, min(9.8, 7.6 * scale))
         birth_sub = _person_name_changes(p)
         life = p.life_span()
         bplace = (getattr(p, "birth_place", "") or "").strip()
@@ -2723,26 +2891,28 @@ def _draw_layout(
         name_lines = _wrap_name_lines(p.full_name(), text_w, name_fs)
         sub_eff_fs = sub_fs
         if birth_sub and len(birth_sub) * sub_fs * 0.48 > text_w:
-            sub_eff_fs = max(4.4, text_w / max(len(birth_sub) * 0.50, 1.0))
+            sub_eff_fs = max(5.2, text_w / max(len(birth_sub) * 0.50, 1.0))
 
-        # Zeilen vertikal harmonisch verteilen: Name (Times-Bold), geb./ehem. (Times-Italic), Lebensdaten
-        if len(name_lines) == 2 and birth_sub:
-            pdf.text_centered(text_cx, c_cy + c_h * 0.27, name_lines[0], name_fs * 0.94, theme["text"], bold=True, serif=True, max_width=text_w)
-            pdf.text_centered(text_cx, c_cy + c_h * 0.08, name_lines[1], name_fs * 0.94, theme["text"], bold=True, serif=True, max_width=text_w)
+        # Bei sehr kompakten Karten (< 36 pt Höhe) optional Geburtsort/4. Zeile ausblenden,
+        # damit Name & Lebensdaten stets klar und überlappungsfrei lesbar bleiben.
+        name_two_fs = max(MIN_READABLE_NAME_FS, name_fs * 0.94)
+        if len(name_lines) == 2 and birth_sub and c_h >= 38.0:
+            pdf.text_centered(text_cx, c_cy + c_h * 0.27, name_lines[0], name_two_fs, theme["text"], bold=True, serif=True, max_width=text_w)
+            pdf.text_centered(text_cx, c_cy + c_h * 0.08, name_lines[1], name_two_fs, theme["text"], bold=True, serif=True, max_width=text_w)
             pdf.text_centered(text_cx, c_cy - c_h * 0.13, birth_sub, sub_eff_fs, theme["subtext"], serif=True, italic=True, max_width=text_w)
             pdf.text_centered(text_cx, c_cy - c_h * 0.34, life, sub_fs, theme["subtext"], max_width=text_w)
         elif len(name_lines) == 2:
-            pdf.text_centered(text_cx, c_cy + c_h * 0.22, name_lines[0], name_fs * 0.96, theme["text"], bold=True, serif=True, max_width=text_w)
-            pdf.text_centered(text_cx, c_cy + c_h * 0.01, name_lines[1], name_fs * 0.96, theme["text"], bold=True, serif=True, max_width=text_w)
+            pdf.text_centered(text_cx, c_cy + c_h * 0.22, name_lines[0], max(MIN_READABLE_NAME_FS, name_fs * 0.96), theme["text"], bold=True, serif=True, max_width=text_w)
+            pdf.text_centered(text_cx, c_cy + c_h * 0.01, name_lines[1], max(MIN_READABLE_NAME_FS, name_fs * 0.96), theme["text"], bold=True, serif=True, max_width=text_w)
             pdf.text_centered(text_cx, c_cy - c_h * 0.27, life, sub_fs, theme["subtext"], max_width=text_w)
-        elif birth_sub:
+        elif birth_sub and c_h >= 32.0:
             pdf.text_centered(text_cx, c_cy + c_h * 0.20, name_lines[0], name_fs, theme["text"], bold=True, serif=True, max_width=text_w)
             pdf.text_centered(text_cx, c_cy - c_h * 0.05, birth_sub, sub_eff_fs, theme["subtext"], serif=True, italic=True, max_width=text_w)
             pdf.text_centered(text_cx, c_cy - c_h * 0.31, life, sub_fs, theme["subtext"], max_width=text_w)
-        elif bplace and c_h >= 28.0:
+        elif bplace and c_h >= 36.0:
             pdf.text_centered(text_cx, c_cy + c_h * 0.20, name_lines[0], name_fs, theme["text"], bold=True, serif=True, max_width=text_w)
             pdf.text_centered(text_cx, c_cy - c_h * 0.06, life, sub_fs, theme["subtext"], max_width=text_w)
-            pdf.text_centered(text_cx, c_cy - c_h * 0.30, bplace, max(4.5, sub_fs * 0.92), theme["subtext"], max_width=text_w)
+            pdf.text_centered(text_cx, c_cy - c_h * 0.30, bplace, max(5.2, sub_fs * 0.92), theme["subtext"], max_width=text_w)
         else:
             pdf.text_centered(text_cx, c_cy + c_h * 0.14, name_lines[0], name_fs, theme["text"], bold=True, serif=True, max_width=text_w)
             pdf.text_centered(text_cx, c_cy - c_h * 0.21, life, sub_fs, theme["subtext"], max_width=text_w)
@@ -3169,9 +3339,13 @@ def _render_single_fit_page(
     subtitle: str | None = None,
     page_verses: list[dict] | None = None,
     page_images: list[dict] | None = None,
+    fixed_orientation: bool = False,
 ) -> tuple[int, int]:
-    use_land = _should_use_landscape(layout, landscape, auto_orient)
-    pw, ph = (max(page_size), min(page_size)) if use_land else page_size
+    if fixed_orientation:
+        pw, ph = float(page_size[0]), float(page_size[1])
+    else:
+        use_land = _should_use_landscape(layout, landscape, auto_orient)
+        pw, ph = (max(page_size), min(page_size)) if use_land else page_size
     monogram = _title_monogram(title, theme)
 
     pdf.add_page(pw, ph)
@@ -3426,6 +3600,7 @@ def render_tree_to_pdf(
     motto: str | None = None,
     subtitle: str | None = None,
     include_memories: bool = False,
+    fixed_orientation: bool = False,
 ) -> int:
     """Rendert das Layout in ein PDF.
 
@@ -3444,12 +3619,16 @@ def render_tree_to_pdf(
             page_no=1, total_pages=1, landscape=landscape, auto_orient=auto_orient,
             artwork=artwork, connector_style=connector_style, motto=motto, subtitle=subtitle,
             page_verses=p_verses or None, page_images=p_images or None,
+            fixed_orientation=fixed_orientation,
         )
         pdf.save(path)
         return len(pdf.pages)
 
     # Kachelmodus (Buch / mehrseitiges Poster) mit Schnittmarken (+) & Kachel-Fußzeile
-    pw, ph = (max(page_size), min(page_size)) if landscape else page_size
+    if fixed_orientation:
+        pw, ph = float(page_size[0]), float(page_size[1])
+    else:
+        pw, ph = (max(page_size), min(page_size)) if landscape else page_size
     monogram = _title_monogram(title, theme)
     eff_motto = motto if motto is not None else (theme.get("motto") or "")
     header_h = (48.0 if eff_motto else 38.0) + 10.0
@@ -3620,6 +3799,302 @@ def _call_splitter(fn, tree: FamilyTree, root_ids: list[str], layout_style: str 
         return fn(tree, root_ids)
 
 
+def _render_slices_to_pdf(
+    slices: list[tuple[str, str, FamilyTree, Layout]],
+    source_tree: FamilyTree,
+    path: str | Path,
+    size: tuple[float, float],
+    theme_name: str,
+    title: str,
+    bg_color: str | None = None,
+    margin: float = 30.0,
+    landscape: bool = False,
+    auto_orient: bool = False,
+    artwork: str | None = None,
+    connector_style: str | None = None,
+    motto: str | None = None,
+    eff_memories: bool = True,
+    fixed_orientation: bool = False,
+) -> int:
+    """Rendert vorab geschnittene Buchseiten inkl. Erinnerungs-Band und Überlauf-Albumseiten."""
+    theme = get_theme(theme_name)
+    page_bg = bg_color or theme["bg"]
+    slice_memories: list[tuple[list[dict], list[dict]]] = []
+    for _s_title, _s_sub, s_tree, _s_layout in slices:
+        _sync_family_verses(s_tree, source_tree)
+        if eff_memories:
+            slice_memories.append(_collect_page_verses_and_images(s_tree))
+        else:
+            slice_memories.append(([], []))
+
+    pdf = PDF()
+    total_base = len(slices)
+    used_counts: list[tuple[int, int]] = []
+    for idx, ((s_title, s_sub, s_tree, s_layout), (p_verses, p_images)) in enumerate(
+        zip(slices, slice_memories), start=1
+    ):
+        page_title = s_title if s_title else title
+        used_v, used_i = _render_single_fit_page(
+            pdf, s_tree, s_layout, size, theme, page_bg, margin=margin,
+            title=page_title, page_no=idx, total_pages=total_base,
+            landscape=landscape, auto_orient=auto_orient,
+            artwork=artwork, connector_style=connector_style,
+            motto=motto if idx == 1 else None, subtitle=s_sub,
+            page_verses=p_verses if eff_memories else None,
+            page_images=p_images if eff_memories else None,
+            fixed_orientation=fixed_orientation,
+        )
+        used_counts.append((used_v, used_i))
+
+    album_chunks: list[tuple[list[dict], list[dict]]] = []
+    album_land = False if fixed_orientation else landscape
+    if eff_memories:
+        shown_verses: set[str] = set()
+        shown_images: set[str] = set()
+        for (p_verses, p_images), (used_v, used_i) in zip(slice_memories, used_counts):
+            for v in p_verses[:used_v]:
+                shown_verses.add(" ".join(v["quote"].split()).casefold())
+            for im in p_images[:used_i]:
+                shown_images.add(os.path.normcase(os.path.abspath(im["path"])))
+
+        overflow_verses: list[dict] = []
+        overflow_images: list[dict] = []
+        seen_ov_v: set[str] = set(shown_verses)
+        seen_ov_i: set[str] = set(shown_images)
+        for (s_title, _s_sub, _s_tree, _s_lay), (p_verses, p_images), (used_v, used_i) in zip(
+            slices, slice_memories, used_counts
+        ):
+            src_lbl = s_title or title
+            for v in p_verses[used_v:]:
+                vk = " ".join(v["quote"].split()).casefold()
+                if vk not in seen_ov_v:
+                    seen_ov_v.add(vk)
+                    ov = dict(v)
+                    ov["source_page"] = src_lbl
+                    overflow_verses.append(ov)
+            for im in p_images[used_i:]:
+                ik = os.path.normcase(os.path.abspath(im["path"]))
+                if ik not in seen_ov_i:
+                    seen_ov_i.add(ik)
+                    oi = dict(im)
+                    oi["source_page"] = src_lbl
+                    overflow_images.append(oi)
+
+        if overflow_verses or overflow_images:
+            album_chunks = _paginate_album_items(
+                overflow_verses, overflow_images, size, landscape=album_land, margin=margin
+            )
+
+    if not album_chunks:
+        pdf.save(path)
+        return len(pdf.pages)
+
+    # Zweiter Durchlauf mit exakter Gesamtseitenzahl (Seiten 1..N bleiben an Position 1..N)
+    total_all = total_base + len(album_chunks)
+    pdf = PDF()
+    for idx, ((s_title, s_sub, s_tree, s_layout), (p_verses, p_images)) in enumerate(
+        zip(slices, slice_memories), start=1
+    ):
+        page_title = s_title if s_title else title
+        adj_sub = _retarget_page_total_in_subtitle(s_sub, idx, total_base, total_all)
+        _render_single_fit_page(
+            pdf, s_tree, s_layout, size, theme, page_bg, margin=margin,
+            title=page_title, page_no=idx, total_pages=total_all,
+            landscape=landscape, auto_orient=auto_orient,
+            artwork=artwork, connector_style=connector_style,
+            motto=motto if idx == 1 else None, subtitle=adj_sub,
+            page_verses=p_verses if eff_memories else None,
+            page_images=p_images if eff_memories else None,
+            fixed_orientation=fixed_orientation,
+        )
+
+    base_monogram = _title_monogram(title, theme)
+    for a_idx, (chunk_vs, chunk_imgs) in enumerate(album_chunks, start=1):
+        _render_album_page_pdf(
+            pdf, size, theme, page_bg, margin=margin,
+            page_no=total_base + a_idx, total_pages=total_all,
+            album_idx=a_idx, album_total=len(album_chunks),
+            verses=chunk_vs, images=chunk_imgs,
+            landscape=album_land, artwork=artwork,
+            monogram=base_monogram,
+        )
+    pdf.save(path)
+    return len(pdf.pages)
+
+
+def export_book_pdf(
+    tree: FamilyTree,
+    path: str | Path,
+    book_format: str = DEFAULT_BOOK_FORMAT,
+    fit_mode: str = "auto",
+    view: str = "all",
+    focus_id: str | None = None,
+    theme_name: str = "Klassisch",
+    bg_color: str | None = None,
+    layout_style: str = "classic",
+    artwork: str | None = None,
+    connector_style: str | None = None,
+    custom_title: str | None = None,
+    motto: str | None = None,
+    include_memories: bool = True,
+    min_readable_scale: float = MIN_READABLE_SCALE,
+) -> int:
+    """Exportiert den Stammbaum als Familienbuch-PDF im gewählten Buchformat (BOOK_FORMATS).
+
+    Unterstützt dynamische Lesbarkeits-Anpassung (fit_mode):
+    - ``"auto"``: passt Abstände dynamisch an und teilt große Bäume formatabhängig
+      so auf Seiten auf, dass jede Seite 100% lesbar bleibt.
+    - ``"single_page"``: komprimiert Abstände intelligent, um den gesamten Baum
+      möglichst groß und lesbar auf einer einzelnen Seite darzustellen.
+    - ``"generations"``: formatabhängige Generationen-Aufteilung mit Breiten-Schutz.
+    - ``"tile"``: Poster-Kacheln mit Schnittmarken im gewählten Buchformat.
+
+    Gibt die Anzahl erzeugter PDF-Seiten zurück.
+    """
+    fmt = get_book_format(book_format)
+    size = (float(fmt["width_pt"]), float(fmt["height_pt"]))
+    margin = float(fmt["margin_pt"])
+    theme = get_theme(theme_name)
+    eff_motto = motto if motto is not None else (theme.get("motto") or "")
+
+    title = custom_title or "Familienstammbaum"
+    if not custom_title and focus_id and view != "all":
+        p = tree.get_person(focus_id)
+        if p:
+            title += f" – {p.full_name()}"
+
+    if view == "hourglass" and focus_id and focus_id in tree.persons:
+        sub = tree
+    else:
+        sub = tree.subtree(focus_id, view)
+        _sync_family_verses(sub, tree)
+
+    has_any_memories = False
+    if include_memories:
+        vs, imgs = _collect_page_verses_and_images(sub)
+        has_any_memories = bool(vs or imgs)
+
+    avail_w, avail_h = compute_printable_tree_area(
+        size,
+        margin=margin,
+        has_motto=bool(eff_motto),
+        has_memories=has_any_memories,
+    )
+
+    eff_fit = (fit_mode or "auto").strip().lower()
+    if eff_fit == "tile":
+        _, lay = _resolve_view_and_tree(tree, view, focus_id, layout_style=layout_style)
+        return render_tree_to_pdf(
+            sub,
+            lay,
+            path,
+            size,
+            mode="tile",
+            theme_name=theme_name,
+            margin=margin,
+            title=title,
+            bg_color=bg_color,
+            landscape=False,
+            artwork=artwork,
+            connector_style=connector_style,
+            auto_orient=False,
+            motto=motto,
+            include_memories=include_memories,
+            fixed_orientation=True,
+        )
+
+    if eff_fit == "single_page" or view in ("ancestors", "hourglass"):
+        dyn_layout, _metrics = layout_dynamic(
+            sub,
+            sub.root_ids,
+            avail_w=avail_w,
+            avail_h=avail_h,
+            view=view,
+            focus_id=focus_id,
+            layout_style=layout_style,
+            min_readable_scale=min_readable_scale,
+            allow_ultra_compact=True,
+        )
+        return render_tree_to_pdf(
+            sub,
+            dyn_layout,
+            path,
+            size,
+            mode="fit",
+            theme_name=theme_name,
+            margin=margin,
+            title=title,
+            bg_color=bg_color,
+            landscape=False,
+            artwork=artwork,
+            connector_style=connector_style,
+            auto_orient=False,
+            motto=motto,
+            include_memories=include_memories,
+            fixed_orientation=True,
+        )
+
+    strategy = "generations" if eff_fit == "generations" else "auto"
+    raw_pages = split_tree_into_pages(
+        sub,
+        sub.root_ids,
+        avail_w=avail_w,
+        avail_h=avail_h,
+        layout_style=layout_style,
+        min_readable_scale=min_readable_scale,
+        strategy=strategy,
+    )
+    slices = _normalize_page_slices(raw_pages, sub, title, layout_style=layout_style)
+    if not slices:
+        dyn_layout, _ = layout_dynamic(
+            sub,
+            sub.root_ids,
+            avail_w=avail_w,
+            avail_h=avail_h,
+            view=view,
+            focus_id=focus_id,
+            layout_style=layout_style,
+            min_readable_scale=min_readable_scale,
+            allow_ultra_compact=True,
+        )
+        return render_tree_to_pdf(
+            sub,
+            dyn_layout,
+            path,
+            size,
+            mode="fit",
+            theme_name=theme_name,
+            margin=margin,
+            title=title,
+            bg_color=bg_color,
+            landscape=False,
+            artwork=artwork,
+            connector_style=connector_style,
+            auto_orient=False,
+            motto=motto,
+            include_memories=include_memories,
+            fixed_orientation=True,
+        )
+
+    return _render_slices_to_pdf(
+        slices,
+        tree,
+        path,
+        size=size,
+        theme_name=theme_name,
+        title=title,
+        bg_color=bg_color,
+        margin=margin,
+        landscape=False,
+        auto_orient=False,
+        artwork=artwork,
+        connector_style=connector_style,
+        motto=motto,
+        eff_memories=include_memories,
+        fixed_orientation=True,
+    )
+
+
 def export_view(
     tree: FamilyTree,
     path: str | Path,
@@ -3638,8 +4113,43 @@ def export_view(
     custom_title: str | None = None,
     motto: str | None = None,
     include_memories: bool | None = None,
+    book_format: str | None = None,
+    fit_mode: str | None = None,
 ) -> int:
-    """Exportiert eine Ansicht als PDF in 4 Modi: fit, smart_branches, generations, tile."""
+    """Exportiert eine Ansicht als PDF in 4 Modi: fit, smart_branches, generations, tile.
+
+    Wird ``book_format`` angegeben (Key oder Label aus ``BOOK_FORMATS``), erfolgt der
+    Export direkt über den formatabhängigen, dynamisch lesbaren Buch-Exporter.
+    """
+    if book_format is not None:
+        eff_fit = fit_mode or {
+            "fit": "single_page",
+            "smart_branches": "auto",
+            "generations": "generations",
+            "tile": "tile",
+        }.get(mode, "auto")
+        eff_mem = (
+            eff_fit in ("auto", "generations")
+            if include_memories is None
+            else bool(include_memories)
+        )
+        return export_book_pdf(
+            tree,
+            path,
+            book_format=book_format,
+            fit_mode=eff_fit,
+            view=view,
+            focus_id=focus_id,
+            theme_name=theme_name,
+            bg_color=bg_color,
+            layout_style=layout_style,
+            artwork=artwork,
+            connector_style=connector_style,
+            custom_title=custom_title,
+            motto=motto,
+            include_memories=eff_mem,
+        )
+
     sub, layout = _resolve_view_and_tree(tree, view, focus_id, layout_style=layout_style)
     size = custom_size if custom_size else PAGE_SIZES.get(page_label, (595.0, 842.0))
     title = custom_title or "Familienstammbaum"
@@ -3655,117 +4165,50 @@ def export_view(
     )
 
     if mode in ("smart_branches", "generations"):
-        splitter_name = "split_tree_into_branches" if mode == "smart_branches" else "split_tree_by_generations"
-        splitter = getattr(_layout_mod, splitter_name, None)
+        theme = get_theme(theme_name)
+        eff_motto = motto if motto is not None else (theme.get("motto") or "")
+        use_land = _should_use_landscape(layout, landscape, auto_orient)
+        eff_size = (max(size), min(size)) if use_land else size
+        has_any_mem = False
+        if eff_memories:
+            vs, imgs = _collect_page_verses_and_images(sub)
+            has_any_mem = bool(vs or imgs)
+        avail_w, avail_h = compute_printable_tree_area(
+            eff_size, margin=30.0, has_motto=bool(eff_motto), has_memories=has_any_mem
+        )
+        strategy = "generations" if mode == "generations" else "auto"
         slices: list[tuple[str, str, FamilyTree, Layout]] = []
-        if callable(splitter):
-            try:
-                raw = _call_splitter(splitter, sub, sub.root_ids, layout_style=layout_style)
-                slices = _normalize_page_slices(raw, sub, title, layout_style=layout_style)
-            except Exception:
-                slices = []
+        try:
+            raw = split_tree_into_pages(
+                sub,
+                sub.root_ids,
+                avail_w=avail_w,
+                avail_h=avail_h,
+                layout_style=layout_style,
+                strategy=strategy,
+            )
+            slices = _normalize_page_slices(raw, sub, title, layout_style=layout_style)
+        except Exception:
+            slices = []
 
         if slices:
-            theme = get_theme(theme_name)
-            page_bg = bg_color or theme["bg"]
-            slice_memories: list[tuple[list[dict], list[dict]]] = []
-            for _s_title, _s_sub, s_tree, _s_layout in slices:
-                _sync_family_verses(s_tree, tree)
-                if eff_memories:
-                    slice_memories.append(_collect_page_verses_and_images(s_tree))
-                else:
-                    slice_memories.append(([], []))
-
-            pdf = PDF()
-            total_base = len(slices)
-            used_counts: list[tuple[int, int]] = []
-            for idx, ((s_title, s_sub, s_tree, s_layout), (p_verses, p_images)) in enumerate(
-                zip(slices, slice_memories), start=1
-            ):
-                page_title = s_title if s_title else title
-                used_v, used_i = _render_single_fit_page(
-                    pdf, s_tree, s_layout, size, theme, page_bg, margin=30.0,
-                    title=page_title, page_no=idx, total_pages=total_base,
-                    landscape=landscape, auto_orient=auto_orient,
-                    artwork=artwork, connector_style=connector_style,
-                    motto=motto if idx == 1 else None, subtitle=s_sub,
-                    page_verses=p_verses if eff_memories else None,
-                    page_images=p_images if eff_memories else None,
-                )
-                used_counts.append((used_v, used_i))
-
-            album_chunks: list[tuple[list[dict], list[dict]]] = []
-            if eff_memories:
-                shown_verses: set[str] = set()
-                shown_images: set[str] = set()
-                for (p_verses, p_images), (used_v, used_i) in zip(slice_memories, used_counts):
-                    for v in p_verses[:used_v]:
-                        shown_verses.add(" ".join(v["quote"].split()).casefold())
-                    for im in p_images[:used_i]:
-                        shown_images.add(os.path.normcase(os.path.abspath(im["path"])))
-
-                overflow_verses: list[dict] = []
-                overflow_images: list[dict] = []
-                seen_ov_v: set[str] = set(shown_verses)
-                seen_ov_i: set[str] = set(shown_images)
-                for (s_title, _s_sub, _s_tree, _s_lay), (p_verses, p_images), (used_v, used_i) in zip(
-                    slices, slice_memories, used_counts
-                ):
-                    src_lbl = s_title or title
-                    for v in p_verses[used_v:]:
-                        vk = " ".join(v["quote"].split()).casefold()
-                        if vk not in seen_ov_v:
-                            seen_ov_v.add(vk)
-                            ov = dict(v)
-                            ov["source_page"] = src_lbl
-                            overflow_verses.append(ov)
-                    for im in p_images[used_i:]:
-                        ik = os.path.normcase(os.path.abspath(im["path"]))
-                        if ik not in seen_ov_i:
-                            seen_ov_i.add(ik)
-                            oi = dict(im)
-                            oi["source_page"] = src_lbl
-                            overflow_images.append(oi)
-
-                if overflow_verses or overflow_images:
-                    album_chunks = _paginate_album_items(
-                        overflow_verses, overflow_images, size, landscape=landscape, margin=30.0
-                    )
-
-            if not album_chunks:
-                pdf.save(path)
-                return len(pdf.pages)
-
-            # Zweiter Durchlauf mit exakter Gesamtseitenzahl (Seiten 1..N bleiben an Position 1..N)
-            total_all = total_base + len(album_chunks)
-            pdf = PDF()
-            for idx, ((s_title, s_sub, s_tree, s_layout), (p_verses, p_images)) in enumerate(
-                zip(slices, slice_memories), start=1
-            ):
-                page_title = s_title if s_title else title
-                adj_sub = _retarget_page_total_in_subtitle(s_sub, idx, total_base, total_all)
-                _render_single_fit_page(
-                    pdf, s_tree, s_layout, size, theme, page_bg, margin=30.0,
-                    title=page_title, page_no=idx, total_pages=total_all,
-                    landscape=landscape, auto_orient=auto_orient,
-                    artwork=artwork, connector_style=connector_style,
-                    motto=motto if idx == 1 else None, subtitle=adj_sub,
-                    page_verses=p_verses if eff_memories else None,
-                    page_images=p_images if eff_memories else None,
-                )
-
-            base_monogram = _title_monogram(title, theme)
-            for a_idx, (chunk_vs, chunk_imgs) in enumerate(album_chunks, start=1):
-                _render_album_page_pdf(
-                    pdf, size, theme, page_bg, margin=30.0,
-                    page_no=total_base + a_idx, total_pages=total_all,
-                    album_idx=a_idx, album_total=len(album_chunks),
-                    verses=chunk_vs, images=chunk_imgs,
-                    landscape=landscape, artwork=artwork,
-                    monogram=base_monogram,
-                )
-            pdf.save(path)
-            return len(pdf.pages)
+            return _render_slices_to_pdf(
+                slices,
+                tree,
+                path,
+                size=size,
+                theme_name=theme_name,
+                title=title,
+                bg_color=bg_color,
+                margin=30.0,
+                landscape=landscape,
+                auto_orient=auto_orient,
+                artwork=artwork,
+                connector_style=connector_style,
+                motto=motto,
+                eff_memories=eff_memories,
+                fixed_orientation=False,
+            )
 
         # Fallback auf saubere Einzel-Übersichtsseite
         return render_tree_to_pdf(
@@ -3773,6 +4216,25 @@ def export_view(
             title=title, bg_color=bg_color, landscape=landscape,
             artwork=artwork, connector_style=connector_style,
             auto_orient=auto_orient, motto=motto, include_memories=eff_memories,
+        )
+
+    if mode == "fit" and sub.persons:
+        theme = get_theme(theme_name)
+        eff_motto = motto if motto is not None else (theme.get("motto") or "")
+        use_land = _should_use_landscape(layout, landscape, auto_orient)
+        eff_size = (max(size), min(size)) if use_land else size
+        avail_w, avail_h = compute_printable_tree_area(
+            eff_size, margin=30.0, has_motto=bool(eff_motto), has_memories=eff_memories
+        )
+        layout, _ = layout_dynamic(
+            sub,
+            sub.root_ids,
+            avail_w=avail_w,
+            avail_h=avail_h,
+            view=view,
+            focus_id=focus_id,
+            layout_style=layout_style,
+            allow_ultra_compact=True,
         )
 
     return render_tree_to_pdf(

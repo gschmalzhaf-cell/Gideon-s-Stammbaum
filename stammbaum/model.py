@@ -325,6 +325,36 @@ class Family:
         return f
 
 
+def is_empty_family(
+    fam: Family,
+    persons: dict[str, Person] | None = None,
+    *,
+    include_childless_only: bool = True,
+) -> bool:
+    """Prüft, ob eine Familie/Partnerschaft leer bzw. unvollständig ist.
+
+    Wenn ``persons`` angegeben ist, zählen nur tatsächlich existierende Personen-IDs.
+    - ``include_childless_only=True`` (Standard, sicher):
+      True bei 0 gültigen Kindern und weniger als 2 gültigen Partnern
+      (also komplett leere Partnerschaft ODER Einzelpartner ohne Kinder).
+    - ``include_childless_only=False``:
+      Zusätzlich True für partnerlose Familien (0 gültige Partner), selbst wenn
+      noch Kinder eingetragen sind.
+    """
+    if persons is None:
+        valid_partners = list(dict.fromkeys(p for p in fam.partner_ids if p))
+        valid_children = list(dict.fromkeys(c for c in fam.child_ids if c))
+    else:
+        valid_partners = list(dict.fromkeys(p for p in fam.partner_ids if p in persons))
+        valid_children = list(dict.fromkeys(c for c in fam.child_ids if c in persons))
+
+    if len(valid_children) == 0:
+        return len(valid_partners) < 2
+    if not include_childless_only:
+        return len(valid_partners) == 0
+    return False
+
+
 class FamilyTree:
     def __init__(self) -> None:
         self.persons: dict[str, Person] = {}
@@ -353,18 +383,105 @@ class FamilyTree:
                     grp for grp in ([c for c in g if c != pid] for g in fam.twin_groups)
                     if len(grp) >= 2
                 ]
-            if not fam.partner_ids and not fam.child_ids:
+            if self.is_empty_family(fam, include_childless_only=True):
                 empty_fams.append(fid)
         for fid in empty_fams:
             self.families.pop(fid, None)
         if not self.root_ids and self.persons:
             self.root_ids = [next(iter(self.persons))]
 
+    remove_person = delete_person
+
     # --- Familien -----------------------------------------------------
     def add_family(self, family: Family | None = None) -> Family:
         f = family or Family()
         self.families[f.id] = f
         return f
+
+    def remove_family(self, fam_id: str) -> bool:
+        """Entfernt eine Partnerschaft/Familie anhand ihrer ID (Personen bleiben erhalten)."""
+        return self.families.pop(fam_id, None) is not None
+
+    delete_family = remove_family
+
+    def valid_partner_ids(self, fam: Family) -> list[str]:
+        """Liefert alle existierenden, eindeutigen Partner-IDs einer Familie."""
+        return list(dict.fromkeys(pid for pid in fam.partner_ids if pid in self.persons))
+
+    def valid_child_ids(self, fam: Family) -> list[str]:
+        """Liefert alle existierenden, eindeutigen Kinder-IDs einer Familie."""
+        return list(dict.fromkeys(cid for cid in fam.child_ids if cid in self.persons))
+
+    def is_empty_family(self, fam: Family, include_childless_only: bool = True) -> bool:
+        """Prüft, ob eine Familie leer/unvollständig ist (siehe Modul-Funktion ``is_empty_family``)."""
+        return is_empty_family(fam, self.persons, include_childless_only=include_childless_only)
+
+    def find_empty_families(self, include_childless_only: bool = True) -> list[Family]:
+        """Findet alle leeren/unvollständigen Partnerschaften im Stammbaum.
+
+        - ``include_childless_only=True`` (Standard): findet Partnerschaften ohne Kinder
+          mit 0 oder 1 gültigem Partner (sicher entfernbar, ohne Kinder zu lösen).
+        - ``include_childless_only=False``: umfasst zusätzlich partnerlose Familien,
+          denen noch Kinder zugeordnet sind.
+        """
+        return [
+            fam
+            for fam in self.families.values()
+            if self.is_empty_family(fam, include_childless_only=include_childless_only)
+        ]
+
+    def find_partnerless_families_with_children(self) -> list[Family]:
+        """Findet Familien ohne gültige Partner, die jedoch noch gültige Kinder enthalten."""
+        return [
+            fam
+            for fam in self.families.values()
+            if len(self.valid_partner_ids(fam)) == 0 and len(self.valid_child_ids(fam)) > 0
+        ]
+
+    def cleanup_empty_families(self, include_childless_only: bool = True) -> list[str]:
+        """Entfernt leere/verwaiste Partnerschaften sicher und bereinigt verwaiste Personen-IDs.
+
+        Gibt die Liste der entfernten Familien-IDs zurück.
+        """
+        to_remove = [
+            fam.id
+            for fam in self.families.values()
+            if self.is_empty_family(fam, include_childless_only=include_childless_only)
+        ]
+        for fid in to_remove:
+            self.families.pop(fid, None)
+
+        # Verwaiste (nicht mehr existierende) Personen-IDs in verbleibenden Familien bereinigen
+        for fam in self.families.values():
+            fam.partner_ids = self.valid_partner_ids(fam)
+            fam.child_ids = self.valid_child_ids(fam)
+            valid_cset = set(fam.child_ids)
+            fam.child_relations = {
+                cid: rel for cid, rel in fam.child_relations.items() if cid in valid_cset
+            }
+            if fam.twin_groups:
+                fam.twin_groups = [
+                    grp
+                    for grp in ([cid for cid in g if cid in valid_cset] for g in fam.twin_groups)
+                    if len(grp) >= 2
+                ]
+        return to_remove
+
+    def family_display_label(self, fam: Family) -> str:
+        """Erzeugt eine verständliche deutsche Bezeichnung für eine Familie/Partnerschaft."""
+        partners = [self.persons[pid] for pid in self.valid_partner_ids(fam)]
+        children = [self.persons[cid] for cid in self.valid_child_ids(fam)]
+        if len(partners) >= 2:
+            return " & ".join(p.full_name() for p in partners)
+        if len(partners) == 1:
+            if children:
+                return f"{partners[0].full_name()} (Alleinerziehend / ohne Partner)"
+            return f"{partners[0].full_name()} (Ohne zweiten Partner – leer)"
+        if children:
+            n = len(children)
+            suffix = "Kind" if n == 1 else "Kinder"
+            return f"(Ohne Partner – {n} {suffix})"
+        return "(Leere Partnerschaft ohne Partner)"
 
     def families_of(self, pid: str) -> list[Family]:
         return [f for f in self.families.values() if pid in f.partner_ids or pid in f.child_ids]
@@ -641,7 +758,7 @@ class FamilyTree:
                 grp for grp in ([c for c in g if c != child_pid] for g in fam.twin_groups)
                 if len(grp) >= 2
             ]
-        if not fam.partner_ids and not fam.child_ids:
+        if self.is_empty_family(fam, include_childless_only=True):
             self.families.pop(fam_id, None)
 
     def set_family_relation(self, fam_id: str, relation_type: str) -> None:

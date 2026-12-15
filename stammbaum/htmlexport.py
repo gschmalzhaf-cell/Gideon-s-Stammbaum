@@ -162,13 +162,15 @@ def export_familienbuch_html(
     custom_title: str | None = None,
     motto: str | None = None,
     include_tree_svg: bool = True,
+    book_format: str = "a4_landscape",
 ) -> Path:
     """Exportiert ein druckreifes, reich illustriertes HTML-Familienbuch.
 
     Bettet verfügbare Heritage-Illustrationen (``book_cover_art.png``,
     ``corner_ornament.png``, ``tree_watermark.png``, ``crest.png``) als Base64
     ein, mit sauberem Vektor-Fallback bei fehlenden Assets. Enthält keinerlei
-    Software-Branding.
+    Software-Branding und setzt ``@page`` sowie Seiten-Container exakt nach
+    ``book_format`` (aus ``BOOK_FORMATS``).
     """
     from .pdfexport import (
         _blend_hex,
@@ -178,7 +180,26 @@ def export_familienbuch_html(
         _person_initials,
         _person_name_changes,
         _sync_family_verses,
+        get_book_format,
     )
+
+    fmt = get_book_format(book_format)
+    page_w_mm = float(fmt["width_mm"])
+    page_h_mm = float(fmt["height_mm"])
+    page_margin_mm = float(fmt["margin_mm"])
+    fmt_key = str(fmt["key"])
+    fmt_short = str(fmt["short_label"])
+
+    def _mm(val: float) -> str:
+        return f"{val:.1f}".rstrip("0").rstrip(".")
+
+    page_w_css = f"{_mm(page_w_mm)}mm"
+    page_h_css = f"{_mm(page_h_mm)}mm"
+    page_margin_css = f"{_mm(page_margin_mm)}mm"
+    cover_min_h_css = f"{_mm(max(110.0, page_h_mm - 2.0 * page_margin_mm - 12.0))}mm"
+    shell_max_px = int(round(max(620.0, min(1420.0, page_w_mm * 3.6))))
+    card_min_px = 260 if page_w_mm <= 170.0 else (340 if page_w_mm <= 220.0 else 420)
+    print_grid_cols = "1fr 1fr" if page_w_mm >= 260.0 else "1fr"
 
     sub = tree.subtree(focus_id, view) if (focus_id and view != "all") else tree
     _sync_family_verses(sub, tree)
@@ -604,7 +625,7 @@ def export_familienbuch_html(
     .book-shell {{
       position: relative;
       z-index: 1;
-      max-width: 1020px;
+      max-width: min(96vw, {shell_max_px}px);
       margin: 26px auto 48px;
       padding: 0 20px;
     }}
@@ -750,7 +771,7 @@ def export_familienbuch_html(
     }}
     .cards-grid {{
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax({card_min_px}px, 1fr));
       gap: 18px;
     }}
     .card {{
@@ -968,19 +989,19 @@ def export_familienbuch_html(
       .cover-corner {{ width: 76px; height: 76px; }}
     }}
     @page {{
-      size: A4 portrait;
-      margin: 14mm;
+      size: {page_w_css} {page_h_css};
+      margin: {page_margin_css};
     }}
     @media print {{
       .toolbar {{ display: none !important; }}
       .book-shell {{ margin: 0; padding: 0; max-width: none; }}
-      .cover {{ box-shadow: none; min-height: 240mm; display: flex; flex-direction: column; justify-content: center; }}
+      .cover {{ box-shadow: none; min-height: {cover_min_h_css}; display: flex; flex-direction: column; justify-content: center; }}
       .card, .tree-frame, .table-wrap {{ box-shadow: none; }}
-      .cards-grid {{ grid-template-columns: 1fr; }}
+      .cards-grid {{ grid-template-columns: {print_grid_cols}; }}
     }}
   </style>
 </head>
-<body>
+<body data-book-format="{html_escape(fmt_key)}">
   <div class="watermark-layer" aria-hidden="true"></div>
   <header class="toolbar">
     <nav>
@@ -990,7 +1011,7 @@ def export_familienbuch_html(
       <a href="#personen">Personen</a>
       {"<a href='#zeitleiste'>Zeitleiste</a>" if timeline_rows else ""}
     </nav>
-    <button class="print-btn" type="button" onclick="window.print()">Drucken / PDF</button>
+    <button class="print-btn" type="button" onclick="window.print()">Drucken / PDF ({html_escape(fmt_short)})</button>
   </header>
   <main class="book-shell">
     <section class="cover" id="deckblatt">
@@ -1005,7 +1026,7 @@ def export_familienbuch_html(
         <div><div class="stat-num">{html_escape(year_span)}</div><div class="stat-lbl">Zeitraum</div></div>
         <div><div class="stat-num">{len(timeline)}</div><div class="stat-lbl">Ereignisse</div></div>
       </div>
-      <div class="cover-meta">Orte: {html_escape(places_summary)} · Stand: {html_escape(today_str)}</div>
+      <div class="cover-meta">Format: {html_escape(fmt_short)} · Orte: {html_escape(places_summary)} · Stand: {html_escape(today_str)}</div>
     </section>
     {tree_section_html}
     {families_section_html}
@@ -1024,5 +1045,6 @@ def export_familienbuch_html(
     return out
 
 
-# Kompaktes Alias für konsistente Export-API
+# Kompaktes Alias & Re-Exporte für konsistente Buchformat-API
 export_html = export_familienbuch_html
+from .pdfexport import BOOK_FORMATS, DEFAULT_BOOK_FORMAT, get_book_format  # noqa: E402, F401

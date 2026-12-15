@@ -4,11 +4,24 @@ Windows-Desktop-Software zum einfachen Erfassen, Gestalten und Drucken des eigen
 
 ## Installation unter Windows (empfohlen)
 
-1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.7.0.exe`** herunterladen.
+1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.8.0.exe`** herunterladen.
 2. Doppelklicken und dem Installations-Assistenten folgen (keine Python-Installation und standardmäßig keine Administratorrechte nötig).
 3. Über das Startmenü oder die Desktop-Verknüpfung starten.
 
 Alternativ steht im Release auch eine **Portable-ZIP-Version** bereit (einfach entpacken und `GideonsStammbaum.exe` starten).
+
+## Neu in Version 1.8.0
+
+- **Partnerschaften verwalten & leere Einträge löschen**:
+  - Neuer Dialog **„Partnerschaften verwalten…“** (über *Bearbeiten*, *Werkzeuge*, den *Familie*-Inspektor und die *Plausibilitätsprüfung*) zeigt alle Partnerschaften inkl. leerer oder partnerloser Einträge (`[LEER]`, `[OHNE PARTNER]`) mit direktem **„🗑 Partnerschaft löschen“**-Button (Personen bleiben erhalten, inkl. Rückgängig/Undo).
+  - Ein-Klick-Bereinigung **„✨ Leere Partnerschaften bereinigen“** im Inspektor, in der Plausibilitätsprüfung und im Partnerschaften-Dialog entfernt verwaiste, kinderlose Partnerschaften sicher.
+  - Automatische Vermeidung neuer leerer Partnerschaften beim Löschen von Personen oder Lösen des letzten Kindes sowie gezielte Warnungen in der Plausibilitätsprüfung.
+- **Wählbare Buchformate für PDF- & HTML-Familienbuch**:
+  - 8 vorkonfigurierte Buchformate direkt im Druck- & Familienbuch-Dialog wählbar: **A4 Querformat**, **A4 Hochformat**, **A5 Hochformat**, **A5 Querformat**, **A3 Großformat**, **Fotobuch Quadratisch (210 × 210 mm)** sowie **US Letter Quer- & Hochformat** (zusätzlich zu Posterformaten und benutzerdefinierten mm-Maßen).
+  - Exakte PDF-Seitenmaße (`/MediaBox`) und formatangepasstes `@page`-Drucklayout im HTML-Familienbuch.
+- **Dynamisches, immer lesbares Stammbaum-Layout**:
+  - Intelligente Seitenanpassung komprimiert zuerst Abstände mehrstufig, bevor Schrift verkleinert wird, und garantiert eine lesbare Mindestschriftgröße im PDF-Export (keine unleserliche Mikroschrift).
+  - Formatabhängige, layout-verifizierte Seitenaufteilung passt die Dichte automatisch an das gewählte Buchformat an (z. B. kompaktes A5 vs. großes A3) – wählbar zwischen *Dynamisch lesbar auf Seiten aufteilen (empfohlen)*, *Alles optimal auf eine Seite anpassen*, *Nach Generationen aufteilen* und *Poster-Kacheln*.
 
 ## Neu in Version 1.7.0
 
@@ -194,7 +207,7 @@ stammbaum/
   stats.py               Statistik + Zeitstrahl
   i18n.py                Sprachpakete (Deutsch/Englisch)
   themes.py              17 Designs, Theme-Tokens, 5 Kartenstile, 7 Artworks, 4 Layouts, Custom-Themes & Seitenformate
-tests/                   Unit-Tests (test_core.py, test_ai_assistant.py, test_export_update.py, test_tech_updates.py)
+tests/                   Unit-Tests (test_core.py, test_ai_assistant.py, test_export_update.py, test_tech_updates.py, test_family_cleanup.py, test_book_export.py)
 examples/                Beispiel-Stammbaum (Musterfamilie)
 ```
 

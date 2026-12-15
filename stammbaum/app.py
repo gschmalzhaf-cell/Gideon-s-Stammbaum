@@ -47,6 +47,8 @@ from .model import (
     FamilyTree,
     Person,
 )
+from . import htmlexport as _htmlexport
+from . import pdfexport as _pdfexport
 from .pdfexport import export_svg, export_view
 from .stats import compute_statistics, timeline
 from .themes import (
@@ -1234,6 +1236,9 @@ class StammbaumApp(tk.Tk):
         m_edit.add_command(label=i18n.tr("add_twin"), command=self.add_twin)
         m_edit.add_command(label=i18n.tr("set_parents"), command=self.open_set_parents_dialog)
         m_edit.add_separator()
+        m_edit.add_command(label="Partnerschaften verwalten…", command=self.open_partnerships_manager)
+        m_edit.add_command(label="Leere Partnerschaften bereinigen", command=self.cleanup_empty_partnerships)
+        m_edit.add_separator()
         m_edit.add_command(label=i18n.tr("delete"), accelerator="Entf", command=self.delete_selected)
         menubar.add_cascade(label=i18n.tr("edit"), menu=m_edit)
 
@@ -1261,6 +1266,9 @@ class StammbaumApp(tk.Tk):
         m_tools.add_command(label=i18n.tr("relationship_calc"), command=self.open_relationship_calculator)
         m_tools.add_command(label=i18n.tr("plausibility_check"), command=self.open_plausibility_check)
         m_tools.add_command(label=i18n.tr("calendar"), command=self.open_calendar)
+        m_tools.add_separator()
+        m_tools.add_command(label="Partnerschaften verwalten…", command=self.open_partnerships_manager)
+        m_tools.add_command(label="Leere Partnerschaften bereinigen", command=self.cleanup_empty_partnerships)
         menubar.add_cascade(label=i18n.tr("tools"), menu=m_tools)
 
         m_ai = tk.Menu(menubar, tearoff=0)
@@ -2147,7 +2155,19 @@ class StammbaumApp(tk.Tk):
         ).pack(fill=tk.X, pady=(0, 4))
         ttk.Button(
             rel_link_btns, text=i18n.tr("link_existing_child"), command=self.open_link_existing_child_dialog
+        ).pack(fill=tk.X, pady=(0, 4))
+        ttk.Button(
+            rel_link_btns, text="Partnerschaften verwalten…", command=self.open_partnerships_manager
         ).pack(fill=tk.X)
+
+        empty_fams_count = len(self.tree.find_empty_families(include_childless_only=True))
+        if empty_fams_count > 0:
+            ttk.Button(
+                rel_link_btns,
+                text=f"✨ Leere Partnerschaften bereinigen ({empty_fams_count})",
+                command=self.cleanup_empty_partnerships,
+                style="Accent.TButton",
+            ).pack(fill=tk.X, pady=(4, 0))
 
         fams = self.tree.partner_families(p.id)
         if not fams:
@@ -2160,7 +2180,13 @@ class StammbaumApp(tk.Tk):
                     for oid in fam.partner_ids
                     if oid != p.id and oid in self.tree.persons
                 ]
-                partner_name = " & ".join(others) if others else i18n.tr("single_parent_label")
+                valid_children = [cid for cid in fam.child_ids if cid in self.tree.persons]
+                if others:
+                    partner_name = " & ".join(others)
+                elif not valid_children:
+                    partner_name = "(Ohne Partner – leer)"
+                else:
+                    partner_name = i18n.tr("single_parent_label")
                 title_txt = i18n.tr("partnership_numbered").format(n=idx, name=partner_name)
                 box = ttk.LabelFrame(tab_family, text=title_txt, style="Card.TLabelframe")
                 box.pack(fill=tk.X, padx=8, pady=5)
@@ -2234,7 +2260,7 @@ class StammbaumApp(tk.Tk):
                             wraplength=300,
                         ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
-                # Aktionsleiste pro Partnerschaft: + Kind & Zwillinge…
+                # Aktionsleiste pro Partnerschaft: + Kind, Zwillinge… & Partnerschaft löschen
                 fam_actions = ttk.Frame(box, style="Sidebar.TFrame")
                 fam_actions.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(7, 0))
                 ttk.Button(
@@ -2248,6 +2274,12 @@ class StammbaumApp(tk.Tk):
                         text=i18n.tr("twins_btn"),
                         command=lambda fid=fam.id: self.open_twins_dialog(fid),
                     ).pack(side=tk.LEFT, padx=(6, 0))
+                ttk.Button(
+                    fam_actions,
+                    text="🗑 Partnerschaft löschen",
+                    command=lambda fid=fam.id: self.delete_partnership(fid),
+                    style="Danger.TButton",
+                ).pack(side=tk.RIGHT)
 
         ttk.Separator(tab_family, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=8, pady=8)
         ttk.Label(tab_family, text=i18n.tr("events"), style="Section.TLabel").pack(anchor=tk.W, padx=8, pady=(0, 4))
@@ -4013,31 +4045,264 @@ class StammbaumApp(tk.Tk):
         detail_lbl.pack(anchor=tk.W, pady=(2, 0))
         calculate()
 
-    def open_plausibility_check(self) -> None:
+    # ---------------------------------------------------------- Partnerschaften verwalten & bereinigen
+    def delete_partnership(
+        self,
+        fam_id: str,
+        *,
+        parent: tk.Misc | None = None,
+        confirm: bool = True,
+    ) -> bool:
+        """Löscht gezielt eine einzelne Partnerschaft (ohne Personen zu löschen), mit Undo."""
+        fam = self.tree.families.get(fam_id)
+        if fam is None:
+            return False
+        label = (
+            self.tree.family_display_label(fam)
+            if hasattr(self.tree, "family_display_label")
+            else f"Partnerschaft {fam.id}"
+        )
+        if confirm:
+            ok = messagebox.askyesno(
+                "Partnerschaft löschen",
+                f"Möchtest du diese Partnerschaft wirklich löschen?\n\n{label}\n\n"
+                "(Die eingetragenen Personen bleiben erhalten.)",
+                parent=parent or self,
+            )
+            if not ok:
+                return False
         self.apply_editor_safely()
-        issues = check_plausibility(self.tree)
+        self._push_undo()
+        removed = self.tree.remove_family(fam_id)
+        if not removed:
+            return False
+        self._build_editor()
+        self.redraw(apply_first=False)
+        self.set_status(f"Partnerschaft gelöscht: {label}")
+        return True
+
+    def cleanup_empty_partnerships(
+        self,
+        *,
+        parent: tk.Misc | None = None,
+        show_message: bool = True,
+    ) -> int:
+        """Bereinigt alle leeren/unvollständigen Partnerschaften per Ein-Klick (mit Undo)."""
+        self.apply_editor_safely()
+        empty_fams = self.tree.find_empty_families(include_childless_only=True)
+        partnerless_children = (
+            self.tree.find_partnerless_families_with_children()
+            if hasattr(self.tree, "find_partnerless_families_with_children")
+            else []
+        )
+        if not empty_fams:
+            if show_message:
+                if partnerless_children:
+                    n_pc = len(partnerless_children)
+                    if messagebox.askyesno(
+                        "Leere Partnerschaften bereinigen",
+                        "Es wurden keine kinderlosen leeren Partnerschaften gefunden.\n\n"
+                        f"Allerdings gibt es noch {n_pc} partnerlose Partnerschaft(en) mit Kindern.\n"
+                        "Möchtest du „Partnerschaften verwalten…“ öffnen, um sie gezielt zu prüfen oder zu löschen?",
+                        parent=parent or self,
+                    ):
+                        self.open_partnerships_manager()
+                else:
+                    messagebox.showinfo(
+                        "Leere Partnerschaften bereinigen",
+                        "Keine leeren Partnerschaften gefunden – dein Stammbaum ist sauber!",
+                        parent=parent or self,
+                    )
+            return 0
+
+        self._push_undo()
+        removed_ids = self.tree.cleanup_empty_families(include_childless_only=True)
+        count = len(removed_ids)
+        self._build_editor()
+        self.redraw(apply_first=False)
+        self.set_status(f"{count} leere Partnerschaft(en) bereinigt.")
+        if show_message:
+            extra = ""
+            if partnerless_children:
+                extra = (
+                    f"\n\nHinweis: {len(partnerless_children)} partnerlose Partnerschaft(en) mit Kindern "
+                    "wurden aus Sicherheitsgründen behalten und können unter „Partnerschaften verwalten…“ geprüft werden."
+                )
+            messagebox.showinfo(
+                "Leere Partnerschaften bereinigt",
+                f"{count} leere Partnerschaft(en) wurden erfolgreich entfernt.\n"
+                "(Mit Strg+Z / Rückgängig kannst du dies jederzeit rückgängig machen.)"
+                + extra,
+                parent=parent or self,
+            )
+        return count
+
+    def open_partnerships_manager(self) -> tk.Toplevel:
+        """Übersichtsdialog für alle Partnerschaften (inkl. leerer/partnerloser Einträge)."""
+        self.apply_editor_safely()
+        pal = self._current_ui_palette()
+        is_dark = bool(pal["is_dark"])
+
+        dlg = tk.Toplevel(self)
+        self._style_dialog(dlg)
+        dlg.title("Partnerschaften verwalten")
+        dlg.geometry("680x480")
+        dlg.minsize(540, 380)
+        dlg.transient(self)
+
+        header = ttk.Frame(dlg, padding=(12, 10, 12, 6))
+        header.pack(fill=tk.X)
+        summary_var = tk.StringVar(value="")
+        ttk.Label(header, textvariable=summary_var, font=(UI_FONT, 9, "bold")).pack(anchor=tk.W)
+        only_empty_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            header,
+            text="Nur leere oder partnerlose Partnerschaften anzeigen",
+            variable=only_empty_var,
+            style="Bg.TCheckbutton",
+        ).pack(anchor=tk.W, pady=(4, 0))
+
+        # Untere Aktionsleiste
+        btns = ttk.Frame(dlg, padding=(12, 8, 12, 12))
+        btns.pack(side=tk.BOTTOM, fill=tk.X)
+        ttk.Separator(dlg, orient=tk.HORIZONTAL).pack(side=tk.BOTTOM, fill=tk.X)
+
+        frame = ttk.Frame(dlg, padding=(12, 4, 12, 8))
+        frame.pack(fill=tk.BOTH, expand=True)
+        lst = tk.Listbox(frame, font=(UI_FONT, 9))
+        self._style_tk_listbox(lst)
+        sb = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=lst.yview)
+        lst.configure(yscrollcommand=sb.set)
+        lst.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        fam_ids: list[str] = []
+
+        def refresh_list() -> None:
+            fam_ids.clear()
+            lst.delete(0, tk.END)
+            all_fams = list(self.tree.families.values())
+            empty_set = {f.id for f in self.tree.find_empty_families(include_childless_only=True)}
+            pc_set = {
+                f.id
+                for f in (
+                    self.tree.find_partnerless_families_with_children()
+                    if hasattr(self.tree, "find_partnerless_families_with_children")
+                    else []
+                )
+            }
+            summary_var.set(
+                f"Gesamt: {len(all_fams)} Partnerschaft(en) · "
+                f"{len(empty_set)} leer/unvollständig · {len(pc_set)} partnerlos mit Kindern"
+            )
+            only_empty = bool(only_empty_var.get())
+            for fam in all_fams:
+                is_empty = fam.id in empty_set
+                is_pc = fam.id in pc_set
+                if only_empty and not (is_empty or is_pc):
+                    continue
+                fam_ids.append(fam.id)
+                label = (
+                    self.tree.family_display_label(fam)
+                    if hasattr(self.tree, "family_display_label")
+                    else fam.id
+                )
+                if is_empty:
+                    prefix = "[LEER]  "
+                    fg = "#ff8a8a" if is_dark else "#b02a2a"
+                elif is_pc:
+                    prefix = "[OHNE PARTNER]  "
+                    fg = "#f5c56b" if is_dark else "#9c6500"
+                else:
+                    prefix = ""
+                    fg = str(pal["ui_text"])
+                lst.insert(tk.END, f"{prefix}{label}")
+                lst.itemconfig(tk.END, {"fg": fg})
+            if not fam_ids:
+                lst.insert(
+                    tk.END,
+                    "Keine leeren/partnerlosen Partnerschaften vorhanden."
+                    if only_empty
+                    else "Keine Partnerschaften im Stammbaum vorhanden.",
+                )
+                lst.itemconfig(tk.END, {"fg": str(pal["ui_muted"])})
+
+        def delete_selected_fam(*, confirm: bool = True) -> bool:
+            sel = lst.curselection()
+            if not sel or sel[0] >= len(fam_ids):
+                return False
+            fid = fam_ids[sel[0]]
+            ok = self.delete_partnership(fid, parent=dlg, confirm=confirm)
+            if ok:
+                refresh_list()
+            return ok
+
+        def cleanup_empty(*, show_message: bool = True) -> int:
+            removed = self.cleanup_empty_partnerships(parent=dlg, show_message=show_message)
+            refresh_list()
+            return removed
+
+        def jump_to_partner(_event=None) -> None:
+            sel = lst.curselection()
+            if not sel or sel[0] >= len(fam_ids):
+                return
+            fam = self.tree.families.get(fam_ids[sel[0]])
+            if not fam:
+                return
+            for pid in fam.partner_ids:
+                if pid in self.tree.persons:
+                    self.select_person(pid, center=True)
+                    return
+
+        only_empty_var.trace_add("write", lambda *_a: refresh_list())
+        lst.bind("<Double-Button-1>", jump_to_partner)
+
+        ttk.Button(
+            btns,
+            text="🗑 Ausgewählte Partnerschaft löschen",
+            command=delete_selected_fam,
+            style="Danger.TButton",
+        ).pack(side=tk.LEFT)
+        ttk.Button(
+            btns,
+            text="✨ Leere Partnerschaften bereinigen",
+            command=cleanup_empty,
+            style="Accent.TButton",
+        ).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(btns, text="Schließen", command=dlg.destroy).pack(side=tk.RIGHT)
+
+        refresh_list()
+        dlg._fam_ids = fam_ids
+        dlg._listbox = lst
+        dlg._only_empty_var = only_empty_var
+        dlg._refresh_list = refresh_list
+        dlg._delete_selected_fam = delete_selected_fam
+        dlg._cleanup_empty = cleanup_empty
+        return dlg
+
+    def open_plausibility_check(self) -> tk.Toplevel:
+        self.apply_editor_safely()
         pal = self._current_ui_palette()
         is_dark = bool(pal["is_dark"])
 
         dlg = tk.Toplevel(self)
         self._style_dialog(dlg)
         dlg.title(i18n.tr("plausibility_check"))
-        dlg.geometry("640x440")
+        dlg.geometry("680x470")
+        dlg.minsize(540, 380)
         dlg.transient(self)
 
         header = ttk.Frame(dlg, padding=(12, 10, 12, 6))
         header.pack(fill=tk.X)
-        errs = sum(1 for i in issues if i.get("severity") == "error")
-        warns = sum(1 for i in issues if i.get("severity") == "warning")
-        infos = sum(1 for i in issues if i.get("severity") == "info")
-        summary = (
-            f"Gefunden: {errs} Fehler · {warns} Warnungen · {infos} Hinweise (Doppelklick springt zur Person)"
-            if issues
-            else "Keine Auffälligkeiten gefunden – der Stammbaum wirkt plausibel!"
-        )
-        ttk.Label(header, text=summary, font=(UI_FONT, 9, "bold")).pack(anchor=tk.W)
+        summary_var = tk.StringVar(value="")
+        ttk.Label(header, textvariable=summary_var, font=(UI_FONT, 9, "bold")).pack(anchor=tk.W)
 
-        frame = ttk.Frame(dlg, padding=(12, 0, 12, 12))
+        # Untere Aktionsleiste mit Ein-Klick-Bereinigung & gezieltem Löschen
+        btns = ttk.Frame(dlg, padding=(12, 8, 12, 12))
+        btns.pack(side=tk.BOTTOM, fill=tk.X)
+        ttk.Separator(dlg, orient=tk.HORIZONTAL).pack(side=tk.BOTTOM, fill=tk.X)
+
+        frame = ttk.Frame(dlg, padding=(12, 0, 12, 8))
         frame.pack(fill=tk.BOTH, expand=True)
         lst = tk.Listbox(frame, font=(UI_FONT, 9))
         self._style_tk_listbox(lst)
@@ -4051,10 +4316,68 @@ class StammbaumApp(tk.Tk):
             "warning": ("[WARNUNG]", "#f5c56b" if is_dark else "#9c6500"),
             "info": ("[INFO]", "#7fc4f5" if is_dark else "#2b5b84"),
         }
-        for item in issues:
-            tag, fg = sev_meta.get(item.get("severity", "info"), ("[INFO]", str(pal["ui_text"])))
-            lst.insert(tk.END, f"{tag}  {item.get('message', '')}")
-            lst.itemconfig(tk.END, {"fg": fg})
+        issues: list[dict] = []
+
+        del_fam_btn = ttk.Button(
+            btns,
+            text="🗑 Markierte Partnerschaft löschen",
+            style="Danger.TButton",
+            state="disabled",
+        )
+        cleanup_btn = ttk.Button(
+            btns,
+            text="✨ Leere Partnerschaften bereinigen",
+            style="Accent.TButton",
+        )
+
+        def refresh_issues() -> None:
+            issues[:] = check_plausibility(self.tree)
+            lst.delete(0, tk.END)
+            errs = sum(1 for i in issues if i.get("severity") == "error")
+            warns = sum(1 for i in issues if i.get("severity") == "warning")
+            infos = sum(1 for i in issues if i.get("severity") == "info")
+            summary_var.set(
+                f"Gefunden: {errs} Fehler · {warns} Warnungen · {infos} Hinweise (Doppelklick springt zur Person)"
+                if issues
+                else "Keine Auffälligkeiten gefunden – der Stammbaum wirkt plausibel!"
+            )
+            for item in issues:
+                tag, fg = sev_meta.get(item.get("severity", "info"), ("[INFO]", str(pal["ui_text"])))
+                lst.insert(tk.END, f"{tag}  {item.get('message', '')}")
+                lst.itemconfig(tk.END, {"fg": fg})
+            empty_cnt = len(self.tree.find_empty_families(include_childless_only=True))
+            cleanup_btn.configure(
+                text=(
+                    f"✨ Leere Partnerschaften bereinigen ({empty_cnt})"
+                    if empty_cnt > 0
+                    else "✨ Leere Partnerschaften bereinigen"
+                )
+            )
+            update_del_btn_state()
+
+        def update_del_btn_state(_event=None) -> None:
+            sel = lst.curselection()
+            if sel and sel[0] < len(issues) and issues[sel[0]].get("family_id"):
+                del_fam_btn.configure(state="normal")
+            else:
+                del_fam_btn.configure(state="disabled")
+
+        def delete_selected_issue_family(*, confirm: bool = True) -> bool:
+            sel = lst.curselection()
+            if not sel or sel[0] >= len(issues):
+                return False
+            fid = issues[sel[0]].get("family_id")
+            if not fid:
+                return False
+            ok = self.delete_partnership(fid, parent=dlg, confirm=confirm)
+            if ok:
+                refresh_issues()
+            return ok
+
+        def do_cleanup_from_dialog(*, show_message: bool = True) -> int:
+            removed = self.cleanup_empty_partnerships(parent=dlg, show_message=show_message)
+            refresh_issues()
+            return removed
 
         def jump_issue(_event=None) -> None:
             sel = lst.curselection()
@@ -4064,7 +4387,27 @@ class StammbaumApp(tk.Tk):
             if pids and pids[0] in self.tree.persons:
                 self.select_person(pids[0], center=True)
 
+        cleanup_btn.configure(command=do_cleanup_from_dialog)
+        del_fam_btn.configure(command=delete_selected_issue_family)
+
+        cleanup_btn.pack(side=tk.LEFT)
+        del_fam_btn.pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(
+            btns,
+            text="Partnerschaften verwalten…",
+            command=self.open_partnerships_manager,
+        ).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(btns, text="Schließen", command=dlg.destroy).pack(side=tk.RIGHT)
+
+        lst.bind("<<ListboxSelect>>", update_del_btn_state)
         lst.bind("<Double-Button-1>", jump_issue)
+        refresh_issues()
+        dlg._issues = issues
+        dlg._listbox = lst
+        dlg._refresh_issues = refresh_issues
+        dlg._cleanup_empty = do_cleanup_from_dialog
+        dlg._delete_selected_issue_family = delete_selected_issue_family
+        return dlg
 
     def open_calendar(self) -> tk.Toplevel:
         self.apply_editor_safely()
@@ -4586,16 +4929,137 @@ class StammbaumApp(tk.Tk):
         merge_btn.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 8))
         ttk.Button(btn_row, text="Schließen", command=dlg.destroy).pack(side=tk.LEFT)
 
-    def open_chronicle_export_dialog(self) -> None:
+    def _book_formats_registry(self) -> tuple[dict[str, dict], str]:
+        """Liefert (BOOK_FORMATS, DEFAULT_BOOK_FORMAT) aus pdfexport/htmlexport."""
+        fmts = getattr(_pdfexport, "BOOK_FORMATS", None) or getattr(_htmlexport, "BOOK_FORMATS", None)
+        default_key = getattr(_pdfexport, "DEFAULT_BOOK_FORMAT", "a4_landscape")
+        if fmts:
+            return fmts, default_key
+        fallback = {
+            "a4_landscape": {
+                "key": "a4_landscape",
+                "label": "A4 Querformat (297 × 210 mm) – Klassisches Familienbuch",
+                "short_label": "A4 Quer",
+                "width_mm": 297.0,
+                "height_mm": 210.0,
+                "orientation": "landscape",
+                "category": "book",
+            },
+            "a4_portrait": {
+                "key": "a4_portrait",
+                "label": "A4 Hochformat (210 × 297 mm) – Hochkant-Chronik",
+                "short_label": "A4 Hoch",
+                "width_mm": 210.0,
+                "height_mm": 297.0,
+                "orientation": "portrait",
+                "category": "book",
+            },
+            "a5_portrait": {
+                "key": "a5_portrait",
+                "label": "A5 Hochformat (148 × 210 mm) – Kompaktes Taschenbuch",
+                "short_label": "A5 Hoch",
+                "width_mm": 148.0,
+                "height_mm": 210.0,
+                "orientation": "portrait",
+                "category": "book",
+            },
+            "a5_landscape": {
+                "key": "a5_landscape",
+                "label": "A5 Querformat (210 × 148 mm) – Quer-Büchlein",
+                "short_label": "A5 Quer",
+                "width_mm": 210.0,
+                "height_mm": 148.0,
+                "orientation": "landscape",
+                "category": "book",
+            },
+            "a3_landscape": {
+                "key": "a3_landscape",
+                "label": "A3 Querformat (420 × 297 mm) – Großformat-Chronik",
+                "short_label": "A3 Quer",
+                "width_mm": 420.0,
+                "height_mm": 297.0,
+                "orientation": "landscape",
+                "category": "book",
+            },
+            "square_21": {
+                "key": "square_21",
+                "label": "Fotobuch Quadratisch (210 × 210 mm)",
+                "short_label": "Quadrat 21×21",
+                "width_mm": 210.0,
+                "height_mm": 210.0,
+                "orientation": "square",
+                "category": "book",
+            },
+            "letter_landscape": {
+                "key": "letter_landscape",
+                "label": "US Letter Querformat (279 × 216 mm)",
+                "short_label": "Letter Quer",
+                "width_mm": 279.4,
+                "height_mm": 215.9,
+                "orientation": "landscape",
+                "category": "book",
+            },
+            "letter_portrait": {
+                "key": "letter_portrait",
+                "label": "US Letter Hochformat (216 × 279 mm)",
+                "short_label": "Letter Hoch",
+                "width_mm": 215.9,
+                "height_mm": 279.4,
+                "orientation": "portrait",
+                "category": "book",
+            },
+        }
+        return fallback, "a4_landscape"
+
+    def _book_fit_modes_registry(self) -> dict[str, str]:
+        """Liefert BOOK_FIT_MODES aus pdfexport."""
+        modes = getattr(_pdfexport, "BOOK_FIT_MODES", None)
+        if modes:
+            return dict(modes)
+        return {
+            "auto": "Dynamisch lesbar auf Seiten aufteilen (empfohlen)",
+            "single_page": "Alles optimal auf eine Seite anpassen",
+            "generations": "Nach Generationen aufteilen (lesbar)",
+            "tile": "Poster-Kacheln mit Schnittmarken",
+        }
+
+    def open_chronicle_export_dialog(self, initial_book_format: str | None = None) -> tk.Toplevel:
         self.apply_editor_safely()
         dlg = tk.Toplevel(self)
         dlg.title(i18n.tr("ai_chronicle"))
-        dlg.geometry("440x295")
+        dlg.geometry("500x365")
+        dlg.minsize(460, 340)
         dlg.transient(self)
         dlg.grab_set()
         self._style_dialog(dlg)
 
+        pal = self._current_ui_palette()
+        book_formats, default_bf = self._book_formats_registry()
+        init_bf = initial_book_format if initial_book_format in book_formats else default_bf
+        bf_label_to_key = {spec["label"]: key for key, spec in book_formats.items()}
+        bf_labels = list(bf_label_to_key.keys())
+
         pad = {"padx": 14, "pady": (10, 0)}
+        ttk.Label(dlg, text="Buchformat (Druckseitengröße):").pack(anchor=tk.W, **pad)
+        book_fmt_var = tk.StringVar(value=book_formats[init_bf]["label"])
+        ttk.Combobox(dlg, textvariable=book_fmt_var, values=bf_labels, state="readonly").pack(fill=tk.X, padx=14)
+        bf_info_var = tk.StringVar(value="")
+        ttk.Label(dlg, textvariable=bf_info_var, foreground=str(pal["ui_muted"])).pack(
+            anchor=tk.W, padx=14, pady=(2, 0)
+        )
+
+        def _update_bf_info(*_args) -> None:
+            k = bf_label_to_key.get(book_fmt_var.get(), default_bf)
+            spec = book_formats.get(k, {})
+            w_mm = int(round(float(spec.get("width_mm", 297))))
+            h_mm = int(round(float(spec.get("height_mm", 210))))
+            orient_map = {"landscape": "Querformat", "portrait": "Hochformat", "square": "Quadratisch"}
+            o_lbl = orient_map.get(str(spec.get("orientation", "")), "")
+            bf_info_var.set(f"Format: {w_mm} × {h_mm} mm" + (f" · {o_lbl}" if o_lbl else ""))
+
+        book_fmt_var.trace_add("write", _update_bf_info)
+        _update_bf_info()
+
         ttk.Label(dlg, text=i18n.tr("design")).pack(anchor=tk.W, **pad)
         theme_var = tk.StringVar(value=self.theme_name.get())
         ttk.Combobox(dlg, textvariable=theme_var, values=list(THEMES), state="readonly").pack(fill=tk.X, padx=14)
@@ -4624,7 +5088,7 @@ class StammbaumApp(tk.Tk):
                 use_ai_var.set(False)
                 cfg = None
             path = filedialog.asksaveasfilename(
-                title="Familienchronik speichern",
+                title="Familienbuch / Chronik speichern",
                 defaultextension=".html",
                 filetypes=[("HTML-Buch", "*.html *.htm")],
                 parent=dlg,
@@ -4632,20 +5096,36 @@ class StammbaumApp(tk.Tk):
             if not path:
                 return
             scope_key = self._view_key_from_label(scope_var.get())
+            bf_key = bf_label_to_key.get(book_fmt_var.get(), default_bf)
+            focus = self.selected_id if scope_key != "all" else None
             try:
-                out_path = generate_chronicle_html(
-                    self.tree,
-                    path,
-                    focus_id=self.selected_id if scope_key != "all" else None,
-                    view=scope_key,
-                    theme_name=theme_var.get(),
-                    config=cfg,
-                    use_ai=use_ai_var.get(),
-                )
-                self.set_status(f"Familienchronik exportiert: {out_path.name}")
+                if not use_ai_var.get() and hasattr(_htmlexport, "export_familienbuch_html"):
+                    html_fn = _htmlexport.export_familienbuch_html
+                    html_kwargs: dict = {
+                        "view": scope_key,
+                        "focus_id": focus,
+                        "theme_name": theme_var.get(),
+                    }
+                    try:
+                        if "book_format" in inspect.signature(html_fn).parameters:
+                            html_kwargs["book_format"] = bf_key
+                    except (TypeError, ValueError):
+                        pass
+                    out_path = Path(html_fn(self.tree, path, **html_kwargs))
+                else:
+                    out_path = generate_chronicle_html(
+                        self.tree,
+                        path,
+                        focus_id=focus,
+                        view=scope_key,
+                        theme_name=theme_var.get(),
+                        config=cfg,
+                        use_ai=use_ai_var.get(),
+                    )
+                self.set_status(f"Familienbuch exportiert: {out_path.name}")
                 if messagebox.askyesno(
                     "Export erfolgreich",
-                    f"Familienchronik gespeichert:\n{out_path}\n\nJetzt im Browser öffnen?",
+                    f"Familienbuch gespeichert:\n{out_path}\n\nJetzt im Browser öffnen?",
                     parent=dlg,
                 ):
                     try:
@@ -4656,12 +5136,15 @@ class StammbaumApp(tk.Tk):
             except Exception as exc:
                 messagebox.showerror("Export fehlgeschlagen", str(exc), parent=dlg)
 
-        btns = ttk.Frame(dlg, padding=(14, 16))
+        btns = ttk.Frame(dlg, padding=(14, 14))
         btns.pack(fill=tk.X)
         ttk.Button(btns, text="HTML-Buch erstellen…", command=do_export, style="Accent.TButton").pack(
             side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 6)
         )
         ttk.Button(btns, text="Abbrechen", command=dlg.destroy).pack(side=tk.LEFT)
+        dlg._book_format_var = book_fmt_var
+        dlg._book_format_map = bf_label_to_key
+        return dlg
 
     def generate_ai_bio_for_selected(self) -> None:
         p = self._selected_or_root()
@@ -5049,13 +5532,15 @@ class StammbaumApp(tk.Tk):
         self.apply_editor_safely()
         dlg = tk.Toplevel(self)
         dlg.title(i18n.tr("print_export"))
-        dlg.geometry("560x660")
-        dlg.minsize(500, 540)
+        dlg.geometry("590x700")
+        dlg.minsize(520, 560)
         dlg.transient(self)
         dlg.grab_set()
         self._style_dialog(dlg)
 
         pal = self._ui_palette(get_theme(self.theme_name.get()))
+        book_formats, default_bf = self._book_formats_registry()
+        fit_modes = self._book_fit_modes_registry()
 
         # Feste untere Aktionsleiste
         btns = ttk.Frame(dlg, padding=(14, 10, 14, 12))
@@ -5077,13 +5562,21 @@ class StammbaumApp(tk.Tk):
 
         pad = {"pady": (8, 2)}
 
-        # 1. Format & benutzerdefinierte mm
-        ttk.Label(body, text=i18n.tr("format")).pack(anchor=tk.W, pady=(0, 2))
+        # 1. Buchformat / Seitenformat & benutzerdefinierte mm
+        ttk.Label(body, text="Buchformat / Seitenformat:").pack(anchor=tk.W, pady=(0, 2))
         custom_lbl = i18n.tr("custom_format")
-        fmt_values = list(PAGE_SIZES) + [custom_lbl]
-        fmt_var = tk.StringVar(value="Buch A4 (210×297 mm)")
+        bf_label_to_key = {spec["label"]: key for key, spec in book_formats.items()}
+        poster_labels = [k for k in PAGE_SIZES if k.startswith("Poster")]
+        fmt_values = list(bf_label_to_key.keys()) + poster_labels + [custom_lbl]
+        default_fmt_lbl = book_formats[default_bf]["label"]
+        fmt_var = tk.StringVar(value=default_fmt_lbl)
         fmt_cb = ttk.Combobox(body, textvariable=fmt_var, values=fmt_values, state="readonly")
         fmt_cb.pack(fill=tk.X)
+
+        fmt_info_var = tk.StringVar(value="")
+        ttk.Label(body, textvariable=fmt_info_var, foreground=str(pal["ui_muted"])).pack(
+            anchor=tk.W, pady=(3, 0)
+        )
 
         custom_frame = ttk.Frame(body)
         custom_frame.pack(fill=tk.X, pady=(6, 0))
@@ -5096,41 +5589,99 @@ class StammbaumApp(tk.Tk):
         h_ent = ttk.Entry(custom_frame, textvariable=h_mm_var, width=8, state="disabled")
         h_ent.pack(side=tk.LEFT, padx=4)
 
-        def on_fmt_change(_e=None):
-            st = "normal" if fmt_var.get() == custom_lbl else "disabled"
-            w_ent.configure(state=st)
-            h_ent.configure(state=st)
-
-        fmt_cb.bind("<<ComboboxSelected>>", on_fmt_change)
-
-        # 2. Ausrichtung + Auto-Querformat
+        # 2. Ausrichtung + Auto-Querformat (für Poster / Benutzerdefiniert)
         ttk.Label(body, text=i18n.tr("orientation")).pack(anchor=tk.W, **pad)
-        orient_var = tk.StringVar(value="portrait")
+        orient_var = tk.StringVar(value="landscape")
         o_frame = ttk.Frame(body)
         o_frame.pack(fill=tk.X)
-        ttk.Radiobutton(o_frame, text=i18n.tr("portrait"), variable=orient_var, value="portrait").pack(side=tk.LEFT)
-        ttk.Radiobutton(o_frame, text=i18n.tr("landscape"), variable=orient_var, value="landscape").pack(side=tk.LEFT, padx=14)
+        rb_portrait = ttk.Radiobutton(
+            o_frame, text=i18n.tr("portrait"), variable=orient_var, value="portrait"
+        )
+        rb_portrait.pack(side=tk.LEFT)
+        rb_landscape = ttk.Radiobutton(
+            o_frame, text=i18n.tr("landscape"), variable=orient_var, value="landscape"
+        )
+        rb_landscape.pack(side=tk.LEFT, padx=14)
         auto_orient_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
+        chk_auto_orient = ttk.Checkbutton(
             body, text=i18n.tr("auto_orient"), variable=auto_orient_var, style="Bg.TCheckbutton"
-        ).pack(anchor=tk.W, pady=(4, 0))
+        )
+        chk_auto_orient.pack(anchor=tk.W, pady=(4, 0))
 
-        # 3. Seitenaufteilung / Druckmodus (mit intelligentem Standard & Tipp)
-        ttk.Label(body, text=i18n.tr("mode")).pack(anchor=tk.W, **pad)
-        mode_map = {
-            i18n.tr("mode_smart_branches"): "smart_branches",
-            i18n.tr("mode_generations"): "generations",
-            i18n.tr("mode_fit"): "fit",
-            i18n.tr("mode_tile_crops"): "tile",
+        def on_fmt_change(_e=None) -> None:
+            sel = fmt_var.get()
+            is_custom = sel == custom_lbl
+            w_ent.configure(state="normal" if is_custom else "disabled")
+            h_ent.configure(state="normal" if is_custom else "disabled")
+            bf_key = bf_label_to_key.get(sel)
+            if bf_key:
+                spec = book_formats[bf_key]
+                w_mm = int(round(float(spec.get("width_mm", 297))))
+                h_mm = int(round(float(spec.get("height_mm", 210))))
+                orient = str(spec.get("orientation", "landscape"))
+                orient_de = {
+                    "landscape": "Querformat",
+                    "portrait": "Hochformat",
+                    "square": "Quadratisch",
+                }.get(orient, orient)
+                fmt_info_var.set(f"Buchformat: {w_mm} × {h_mm} mm · {orient_de} (festgelegt durch Buchformat)")
+                orient_var.set("portrait" if orient == "portrait" else "landscape")
+                rb_portrait.configure(state="disabled")
+                rb_landscape.configure(state="disabled")
+                chk_auto_orient.configure(state="disabled")
+            elif is_custom:
+                fmt_info_var.set("Benutzerdefiniertes Seitenformat in Millimetern (Breite × Höhe)")
+                rb_portrait.configure(state="normal")
+                rb_landscape.configure(state="normal")
+                chk_auto_orient.configure(state="normal")
+            else:
+                fmt_info_var.set(f"Posterformat: {sel} (Ausrichtung frei wählbar)")
+                rb_portrait.configure(state="normal")
+                rb_landscape.configure(state="normal")
+                chk_auto_orient.configure(state="normal")
+
+        fmt_cb.bind("<<ComboboxSelected>>", on_fmt_change)
+        on_fmt_change()
+
+        # 3. Dynamische Seiten-Anpassung & Aufteilung
+        ttk.Label(body, text="Seiten-Anpassung & Lesbarkeit:").pack(anchor=tk.W, **pad)
+        fit_label_to_key = {lbl: key for key, lbl in fit_modes.items()}
+        fit_to_legacy_mode = {
+            "auto": "smart_branches",
+            "single_page": "fit",
+            "generations": "generations",
+            "tile": "tile",
         }
-        is_large_tree = len(self.tree.persons) > 16
-        default_mode_lbl = i18n.tr("mode_smart_branches") if is_large_tree else i18n.tr("mode_fit")
-        mode_var = tk.StringVar(value=default_mode_lbl)
-        ttk.Combobox(body, textvariable=mode_var, values=list(mode_map), state="readonly").pack(fill=tk.X)
-        tip_text = i18n.tr("export_tip_large") if is_large_tree else i18n.tr("export_tip_small")
-        ttk.Label(body, text=tip_text, wraplength=490, foreground=str(pal["ui_muted"])).pack(
+        fit_tips = {
+            "auto": (
+                "Passt Karten, Abstände und Schrift dynamisch an das gewählte Buchformat an. "
+                "Bleibt alles gut lesbar, passt es auf eine Seite – sonst wird automatisch sauber auf mehrere Buchseiten aufgeteilt."
+            ),
+            "single_page": (
+                "Komprimiert Abstände und Kartenränder intelligent, sodass der gesamte Stammbaum "
+                "möglichst groß und optimal lesbar auf eine einzige Seite passt."
+            ),
+            "generations": (
+                "Teilt den Stammbaum lesbar nach Generationen auf aufeinanderfolgende Buchseiten auf."
+            ),
+            "tile": (
+                "Verteilt den Stammbaum im Großformat als Kacheln mit Schnittmarken zum Zusammenkleben."
+            ),
+        }
+        default_fit_lbl = fit_modes.get("auto", next(iter(fit_modes.values())))
+        mode_var = tk.StringVar(value=default_fit_lbl)
+        mode_cb = ttk.Combobox(body, textvariable=mode_var, values=list(fit_label_to_key), state="readonly")
+        mode_cb.pack(fill=tk.X)
+        tip_var = tk.StringVar(value=fit_tips["auto"])
+        ttk.Label(body, textvariable=tip_var, wraplength=520, foreground=str(pal["ui_muted"])).pack(
             anchor=tk.W, pady=(3, 2)
         )
+
+        def on_mode_change(_e=None) -> None:
+            fk = fit_label_to_key.get(mode_var.get(), "auto")
+            tip_var.set(fit_tips.get(fk, fit_tips["auto"]))
+
+        mode_cb.bind("<<ComboboxSelected>>", on_mode_change)
 
         include_memories_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(
@@ -5221,7 +5772,12 @@ class StammbaumApp(tk.Tk):
 
         def do_export_pdf() -> None:
             custom_sz = None
-            if fmt_var.get() == custom_lbl:
+            selected_fmt = fmt_var.get()
+            selected_bf_key = bf_label_to_key.get(selected_fmt)
+            selected_fit_key = fit_label_to_key.get(mode_var.get(), "auto")
+            legacy_mode = fit_to_legacy_mode.get(selected_fit_key, "smart_branches")
+
+            if selected_fmt == custom_lbl:
                 try:
                     w_mm = float(w_mm_var.get().replace(",", "."))
                     h_mm = float(h_mm_var.get().replace(",", "."))
@@ -5242,22 +5798,36 @@ class StammbaumApp(tk.Tk):
                 return
             opts = _export_opts()
             try:
-                sig_params = inspect.signature(export_view).parameters
-                if "include_memories" in sig_params:
-                    opts["include_memories"] = bool(include_memories_var.get())
-            except (TypeError, ValueError):
-                pass
-            try:
-                pages = export_view(
-                    self.tree,
-                    path,
-                    page_label=fmt_var.get(),
-                    custom_size=custom_sz,
-                    mode=mode_map.get(mode_var.get(), "fit"),
-                    landscape=(orient_var.get() == "landscape"),
-                    auto_orient=bool(auto_orient_var.get()),
-                    **opts,
-                )
+                if selected_bf_key and hasattr(_pdfexport, "export_book_pdf"):
+                    book_fn = _pdfexport.export_book_pdf
+                    book_params = inspect.signature(book_fn).parameters
+                    if "include_memories" in book_params:
+                        opts["include_memories"] = bool(include_memories_var.get())
+                    pages = book_fn(
+                        self.tree,
+                        path,
+                        book_format=selected_bf_key,
+                        fit_mode=selected_fit_key,
+                        **opts,
+                    )
+                else:
+                    sig_params = inspect.signature(export_view).parameters
+                    if "include_memories" in sig_params:
+                        opts["include_memories"] = bool(include_memories_var.get())
+                    if selected_bf_key and "book_format" in sig_params:
+                        opts["book_format"] = selected_bf_key
+                    if "fit_mode" in sig_params:
+                        opts["fit_mode"] = selected_fit_key
+                    pages = export_view(
+                        self.tree,
+                        path,
+                        page_label=selected_fmt if selected_fmt in PAGE_SIZES else "Buch A4 (210×297 mm)",
+                        custom_size=custom_sz,
+                        mode=legacy_mode,
+                        landscape=(orient_var.get() == "landscape"),
+                        auto_orient=bool(auto_orient_var.get()) if not selected_bf_key else False,
+                        **opts,
+                    )
                 self.set_status(f"PDF exportiert ({pages} Seite(n)): {os.path.basename(path)}")
                 if sys.platform == "win32" and messagebox.askyesno(
                     "Export erfolgreich",
@@ -5290,8 +5860,9 @@ class StammbaumApp(tk.Tk):
                 messagebox.showerror("Export fehlgeschlagen", str(exc), parent=dlg)
 
         def open_html_book() -> None:
+            bf_key = bf_label_to_key.get(fmt_var.get(), default_bf)
             dlg.destroy()
-            self.open_chronicle_export_dialog()
+            self.open_chronicle_export_dialog(initial_book_format=bf_key)
 
         ttk.Button(btns, text=i18n.tr("export_pdf_btn"), command=do_export_pdf, style="Accent.TButton").pack(
             side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 6)
@@ -5302,6 +5873,10 @@ class StammbaumApp(tk.Tk):
         ttk.Button(btns, text=i18n.tr("export_html_book_btn"), command=open_html_book).pack(
             side=tk.LEFT, expand=True, fill=tk.X
         )
+        dlg._fmt_var = fmt_var
+        dlg._book_format_map = bf_label_to_key
+        dlg._fit_mode_var = mode_var
+        dlg._fit_mode_map = fit_label_to_key
         return dlg
 
     # ---------------------------------------------------------- Zeichnen

@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-__version__ = "1.7.0"
+__version__ = "1.8.0"
 __app_name__ = "Gideon's Stammbaum"
 
 

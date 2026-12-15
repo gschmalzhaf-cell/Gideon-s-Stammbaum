@@ -491,12 +491,20 @@ def check_plausibility(tree: FamilyTree, reference_year: int | None = None) -> l
     ref_year = reference_year if reference_year is not None else datetime.now().year
     issues: list[dict] = []
 
-    def add(severity: str, person_ids: list[str], message: str) -> None:
-        issues.append({
+    def add(
+        severity: str,
+        person_ids: list[str],
+        message: str,
+        family_id: str | None = None,
+    ) -> None:
+        entry: dict = {
             "severity": severity,
             "person_ids": person_ids,
             "message": message,
-        })
+        }
+        if family_id is not None:
+            entry["family_id"] = family_id
+        issues.append(entry)
 
     # 1. Personenbezogene Datumsprüfungen (Tod vor Geburt, Alter > 120)
     for p in tree.persons.values():
@@ -516,12 +524,38 @@ def check_plausibility(tree: FamilyTree, reference_year: int | None = None) -> l
                     f"{p.full_name()} (* {p.birth_date}) wäre {ref_year - by} Jahre alt und hat kein Sterbedatum.",
                 )
 
-    # 2. Familienbezogene Prüfungen (Eltern-Kind-Alter, Hochzeit/Scheidung)
+    # 2. Familienbezogene Prüfungen (leere/partnerlose Familien, Eltern-Kind-Alter, Hochzeit/Scheidung)
     for fam in tree.families.values():
-        partners = [tree.persons[pid] for pid in fam.partner_ids if pid in tree.persons]
+        valid_partner_ids = list(dict.fromkeys(pid for pid in fam.partner_ids if pid in tree.persons))
+        valid_child_ids = list(dict.fromkeys(cid for cid in fam.child_ids if cid in tree.persons))
+        partners = [tree.persons[pid] for pid in valid_partner_ids]
         partner_ids = [p.id for p in partners]
         fam_label = " & ".join(p.full_name() for p in partners) or f"Familie {fam.id}"
         child_rels = getattr(fam, "child_relations", {}) or {}
+
+        # Leere / partnerlose / unvollständige Partnerschaften erkennen
+        if len(valid_partner_ids) == 0 and len(valid_child_ids) == 0:
+            add(
+                "warning",
+                [],
+                f"Leere Partnerschaft ohne eingetragene Partner und ohne Kinder (Familie {fam.id}) – kann bereinigt werden.",
+                family_id=fam.id,
+            )
+        elif len(valid_partner_ids) == 1 and len(valid_child_ids) == 0:
+            add(
+                "warning",
+                partner_ids,
+                f"Unvollständige Partnerschaft bei {partners[0].full_name()} ohne zweiten Partner und ohne Kinder – kann bereinigt werden.",
+                family_id=fam.id,
+            )
+        elif len(valid_partner_ids) == 0 and len(valid_child_ids) > 0:
+            child_names = ", ".join(tree.persons[cid].full_name() for cid in valid_child_ids)
+            add(
+                "warning",
+                valid_child_ids,
+                f"Partnerschaft ohne eingetragene Partner, aber mit {len(valid_child_ids)} Kind(ern) ({child_names}) – bitte Eltern zuordnen oder bewusst entfernen.",
+                family_id=fam.id,
+            )
 
         # Scheidung vor Hochzeit
         if fam.marriage_date and fam.divorce_date:

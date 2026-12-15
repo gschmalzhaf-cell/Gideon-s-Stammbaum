@@ -405,6 +405,8 @@ def _build_descendant_units(
     tree: FamilyTree,
     root_ids: list[str] | None = None,
     include_unclaimed: bool = True,
+    h_gap: float = H_GAP,
+    couple_gap: float = COUPLE_GAP,
 ) -> list[_Unit]:
     """Baut die hierarchische Einheiten-Struktur für Nachfahren-Layouts auf."""
     if not tree.persons:
@@ -465,11 +467,11 @@ def _build_descendant_units(
 
         unit = _Unit(primary=pid, partners=partners, children_by_fam=children_by_fam)
         num_boxes = 1 + len(partners)
-        own_w = num_boxes * BOX_W + max(0, num_boxes - 1) * COUPLE_GAP
+        own_w = num_boxes * BOX_W + max(0, num_boxes - 1) * couple_gap
         own_h = num_boxes * BOX_H + max(0, num_boxes - 1) * HORIZ_COUPLE_GAP
         all_children = [cu for _, _, c_list in children_by_fam for cu in c_list]
         if all_children:
-            children_w = sum(cu.width for cu in all_children) + H_GAP * (len(all_children) - 1)
+            children_w = sum(cu.width for cu in all_children) + h_gap * (len(all_children) - 1)
             children_h = sum(cu.height for cu in all_children) + HORIZ_V_GAP * (len(all_children) - 1)
             unit.width = max(own_w, children_w)
             unit.height = max(own_h, children_h)
@@ -499,10 +501,19 @@ def _layout_descendants_core(
     tree: FamilyTree,
     root_ids: list[str] | None = None,
     include_unclaimed: bool = True,
+    h_gap: float = H_GAP,
+    couple_gap: float = COUPLE_GAP,
+    v_gap: float = V_GAP,
 ) -> Layout:
     """Kern-Implementierung des Nachfahren-Layouts."""
     layout = Layout()
-    root_units = _build_descendant_units(tree, root_ids, include_unclaimed=include_unclaimed)
+    root_units = _build_descendant_units(
+        tree,
+        root_ids,
+        include_unclaimed=include_unclaimed,
+        h_gap=h_gap,
+        couple_gap=couple_gap,
+    )
     if not root_units:
         return layout
 
@@ -511,12 +522,12 @@ def _layout_descendants_core(
         center_x = left_x + unit.width / 2
         n_partners = len(unit.partners)
         num_boxes = 1 + n_partners
-        own_w = num_boxes * BOX_W + max(0, num_boxes - 1) * COUPLE_GAP
+        own_w = num_boxes * BOX_W + max(0, num_boxes - 1) * couple_gap
         first_cx = center_x - own_w / 2 + BOX_W / 2
 
         all_children = [cu for _, _, c_list in unit.children_by_fam for cu in c_list]
         children_w = (
-            sum(cu.width for cu in all_children) + H_GAP * (len(all_children) - 1)
+            sum(cu.width for cu in all_children) + h_gap * (len(all_children) - 1)
             if all_children
             else 0.0
         )
@@ -533,11 +544,11 @@ def _layout_descendants_core(
                 cu for p_idx, _, c_list in unit.children_by_fam if p_idx != 0 for cu in c_list
             ]
             if left_group_children and right_group_children:
-                left_block_w = sum(cu.width for cu in left_group_children) + H_GAP * (
+                left_block_w = sum(cu.width for cu in left_group_children) + h_gap * (
                     len(left_group_children) - 1
                 )
-                split_x = children_left_x + left_block_w + H_GAP / 2
-                ideal_first_cx = split_x - (BOX_W + COUPLE_GAP)
+                split_x = children_left_x + left_block_w + h_gap / 2
+                ideal_first_cx = split_x - (BOX_W + couple_gap)
                 min_first_cx = left_x + BOX_W / 2
                 max_first_cx = left_x + unit.width - own_w + BOX_W / 2
                 first_cx = max(min_first_cx, min(max_first_cx, ideal_first_cx))
@@ -548,7 +559,7 @@ def _layout_descendants_core(
             layout.nodes.append(Node(x=primary_x, y=y, person_id=unit.primary))
         elif n_partners == 1:
             primary_x = first_cx
-            p0_x = first_cx + (BOX_W + COUPLE_GAP)
+            p0_x = first_cx + (BOX_W + couple_gap)
             partner_xs[0] = p0_x
             layout.nodes.append(Node(x=primary_x, y=y, person_id=unit.primary))
             partner_id, fam = unit.partners[0]
@@ -569,7 +580,7 @@ def _layout_descendants_core(
         else:
             # >= 2 Partner: [partner_0, primary, partner_1, partner_2, ...]
             p0_x = first_cx
-            primary_x = first_cx + (BOX_W + COUPLE_GAP)
+            primary_x = first_cx + (BOX_W + couple_gap)
             partner_xs[0] = p0_x
 
             p0_id, fam0 = unit.partners[0]
@@ -592,7 +603,7 @@ def _layout_descendants_core(
 
             for idx in range(1, n_partners):
                 partner_id, fam = unit.partners[idx]
-                px = first_cx + (idx + 1) * (BOX_W + COUPLE_GAP)
+                px = first_cx + (idx + 1) * (BOX_W + couple_gap)
                 partner_xs[idx] = px
                 layout.nodes.append(Node(x=px, y=y, person_id=partner_id))
                 rel = _family_relation_type(fam)
@@ -655,7 +666,7 @@ def _layout_descendants_core(
 
         if all_children:
             cx = children_left_x
-            child_y = y + BOX_H + V_GAP
+            child_y = y + BOX_H + v_gap
             n_fams = len(unit.children_by_fam)
             gap_top = y + BOX_H / 2
             for fam_pos, (p_idx, fam, c_list) in enumerate(unit.children_by_fam):
@@ -667,7 +678,7 @@ def _layout_descendants_core(
                     child_cx = place_unit(cu, cx, child_y)
                     child_centers.append((child_cx, child_y))
                     c_rels.append(fam_crels.get(cu.primary, "biological"))
-                    cx += cu.width + H_GAP
+                    cx += cu.width + h_gap
 
                 if p_idx in partner_xs:
                     if n_partners == 1:
@@ -689,7 +700,9 @@ def _layout_descendants_core(
 
                 mid_y_override: float | None = None
                 if n_fams > 1:
-                    mid_y_override = gap_top + 14.0 + (22.0 * fam_pos / (n_fams - 1))
+                    base_off = min(14.0, v_gap * 0.28)
+                    span_off = min(22.0, v_gap * 0.44)
+                    mid_y_override = gap_top + base_off + (span_off * fam_pos / (n_fams - 1))
 
                 _add_orthogonal_children_edges(
                     layout,
@@ -707,15 +720,29 @@ def _layout_descendants_core(
     start_y = MARGIN + BOX_H / 2
     for u in root_units:
         place_unit(u, cur_x, start_y)
-        cur_x += u.width + H_GAP * 1.5
+        cur_x += u.width + h_gap * 1.5
 
     _finalize_bounds(layout)
     return layout
 
 
-def layout_descendants(tree: FamilyTree, root_ids: list[str] | None = None) -> Layout:
+def layout_descendants(
+    tree: FamilyTree,
+    root_ids: list[str] | None = None,
+    *,
+    h_gap: float = H_GAP,
+    couple_gap: float = COUPLE_GAP,
+    v_gap: float = V_GAP,
+) -> Layout:
     """Nachfahrenbaum: Wurzeln oben, Kinder darunter (Paare nebeneinander)."""
-    return _layout_descendants_core(tree, root_ids, include_unclaimed=True)
+    return _layout_descendants_core(
+        tree,
+        root_ids,
+        include_unclaimed=True,
+        h_gap=h_gap,
+        couple_gap=couple_gap,
+        v_gap=v_gap,
+    )
 
 
 def layout_ancestors(tree: FamilyTree, person_id: str, max_generations: int = 8) -> Layout:
@@ -871,9 +898,23 @@ def layout_hourglass(
     return combined
 
 
-def layout_tree_up(tree: FamilyTree, root_ids: list[str] | None = None) -> Layout:
+def layout_tree_up(
+    tree: FamilyTree,
+    root_ids: list[str] | None = None,
+    *,
+    h_gap: float = H_GAP,
+    couple_gap: float = COUPLE_GAP,
+    v_gap: float = V_GAP,
+) -> Layout:
     """Lebensbaum-Layout: älteste Vorfahren unten (Wurzeln), Nachfahren wachsen nach oben."""
-    layout = _layout_descendants_core(tree, root_ids, include_unclaimed=True)
+    layout = _layout_descendants_core(
+        tree,
+        root_ids,
+        include_unclaimed=True,
+        h_gap=h_gap,
+        couple_gap=couple_gap,
+        v_gap=v_gap,
+    )
     if not layout.nodes:
         return layout
 
@@ -1933,4 +1974,706 @@ def split_tree_by_generations(
         )
 
     return pages
+
+
+# ---------------------------------------------------------------------------
+# Dynamisches, immer lesbares Layout & formatabhängige Seitenaufteilung (2b)
+# ---------------------------------------------------------------------------
+
+MIN_READABLE_SCALE = 0.55     # Karten >= 110 × 40 pt, Namensschrift >= 6.8 pt
+MIN_READABLE_NAME_FS = 6.8    # strikte Mindest-Schriftgröße für Personennamen (pt)
+MIN_READABLE_SUB_FS = 5.5     # strikte Mindest-Schriftgröße für Lebensdaten (pt)
+
+# (Stufe, h_gap, couple_gap, v_gap, Ziel-Skalierung ab der diese Stufe ausreicht)
+COMPACT_SPACING_TIERS: tuple[tuple[str, float, float, float, float], ...] = (
+    ("spacious", H_GAP, COUPLE_GAP, V_GAP, 0.72),
+    ("balanced", 20.0, 40.0, 44.0, 0.62),
+    ("compact", 12.0, 28.0, 32.0, MIN_READABLE_SCALE),
+    ("ultra_compact", 8.0, 22.0, 24.0, 0.0),
+)
+
+
+def measure_layout_fit(
+    layout: Layout,
+    avail_w: float,
+    avail_h: float,
+    max_scale: float = 1.65,
+    min_readable_scale: float = MIN_READABLE_SCALE,
+) -> dict:
+    """Berechnet reale Inhaltsgröße, Skalierung und Lesbarkeits-Metriken für eine Seitenfläche."""
+    eff_w = max(float(avail_w), 50.0)
+    eff_h = max(float(avail_h), 50.0)
+    if not layout.nodes:
+        return {
+            "content_w": 0.0,
+            "content_h": 0.0,
+            "scale": 1.0,
+            "card_w": BOX_W,
+            "card_h": BOX_H,
+            "name_font_pt": 10.0,
+            "sub_font_pt": 7.6,
+            "fits_readably": True,
+        }
+
+    min_x = min(n.x for n in layout.nodes) - BOX_W / 2.0
+    max_x = max(n.x for n in layout.nodes) + BOX_W / 2.0
+    min_y = min(n.y for n in layout.nodes) - BOX_H / 2.0
+    max_y = max(n.y for n in layout.nodes) + BOX_H / 2.0
+    if layout.edges:
+        min_x = min(min_x, min(min(e.x1, e.x2) for e in layout.edges))
+        max_x = max(max_x, max(max(e.x1, e.x2) for e in layout.edges))
+        min_y = min(min_y, min(min(e.y1, e.y2) for e in layout.edges) - 10.0)
+        max_y = max(max_y, max(max(e.y1, e.y2) for e in layout.edges))
+
+    content_w = max(max_x - min_x, BOX_W)
+    content_h = max(max_y - min_y, BOX_H)
+    scale = min(eff_w / content_w, eff_h / content_h, max_scale)
+    name_fs = max(MIN_READABLE_NAME_FS, min(12.5, 10.0 * scale))
+    sub_fs = max(MIN_READABLE_SUB_FS, min(9.8, 7.6 * scale))
+    return {
+        "content_w": content_w,
+        "content_h": content_h,
+        "scale": scale,
+        "card_w": BOX_W * scale,
+        "card_h": BOX_H * scale,
+        "name_font_pt": name_fs,
+        "sub_font_pt": sub_fs,
+        "fits_readably": scale >= min_readable_scale - 1e-6,
+    }
+
+
+def estimate_page_capacity(
+    avail_w: float,
+    avail_h: float,
+    min_readable_scale: float = MIN_READABLE_SCALE,
+) -> dict:
+    """Schätzt formatabhängig, wie viele Karten-Spalten und Generationen lesbar auf eine Seite passen."""
+    eff_w = max(float(avail_w), 120.0)
+    eff_h = max(float(avail_h), 120.0)
+    s = max(0.35, float(min_readable_scale))
+    # Kompakte Karten-Schrittweite bei minimal lesbarer Skalierung
+    col_pitch = (BOX_W + 20.0) * s
+    gen_pitch = (BOX_H + 34.0) * s
+    max_cols = max(2, int(eff_w // col_pitch))
+    max_gens = max(2, int(eff_h // gen_pitch))
+    gens_per_page = max(2, min(4, max_gens))
+    max_persons = max(4, min(32, int(max_cols * min(max_gens, 3.2))))
+    return {
+        "max_cols": max_cols,
+        "max_gens": max_gens,
+        "gens_per_page": gens_per_page,
+        "max_persons_per_page": max_persons,
+    }
+
+
+def layout_dynamic(
+    tree: FamilyTree,
+    root_ids: list[str] | None = None,
+    avail_w: float = 780.0,
+    avail_h: float = 480.0,
+    view: str = "all",
+    focus_id: str | None = None,
+    layout_style: str = "classic",
+    min_readable_scale: float = MIN_READABLE_SCALE,
+    allow_ultra_compact: bool = False,
+) -> tuple[Layout, dict]:
+    """Berechnet ein dynamisch an (avail_w, avail_h) angepasstes Layout.
+
+    Komprimiert zunächst intelligent die Abstände zwischen Karten und Generationen,
+    bevor Schriftgrößen verkleinert werden. Liefert ``(Layout, metrics)``.
+    """
+    roots = [r for r in (root_ids or []) if r in tree.persons]
+    if not roots and tree.persons:
+        roots = _sort_roots_oldest_first(tree, tree.top_roots())
+
+    style = (layout_style or "classic").strip().lower()
+    supports_gap_tuning = (
+        view not in ("ancestors", "hourglass") and style in ("classic", "tree_up")
+    )
+
+    if not supports_gap_tuning:
+        lay = layout_for_view(tree, roots, view, focus_id, layout_style=layout_style)
+        metrics = measure_layout_fit(lay, avail_w, avail_h, min_readable_scale=min_readable_scale)
+        metrics["tier"] = "default"
+        return lay, metrics
+
+    tiers = COMPACT_SPACING_TIERS if allow_ultra_compact else COMPACT_SPACING_TIERS[:3]
+    best_lay: Layout | None = None
+    best_metrics: dict | None = None
+
+    for tier_name, h_gap, couple_gap, v_gap, target_scale in tiers:
+        if style == "tree_up":
+            lay = layout_tree_up(tree, roots, h_gap=h_gap, couple_gap=couple_gap, v_gap=v_gap)
+        else:
+            lay = layout_descendants(tree, roots, h_gap=h_gap, couple_gap=couple_gap, v_gap=v_gap)
+        metrics = measure_layout_fit(lay, avail_w, avail_h, min_readable_scale=min_readable_scale)
+        metrics["tier"] = tier_name
+        metrics["h_gap"] = h_gap
+        metrics["couple_gap"] = couple_gap
+        metrics["v_gap"] = v_gap
+
+        if best_metrics is None or metrics["scale"] > best_metrics["scale"] + 1e-6:
+            best_lay = lay
+            best_metrics = metrics
+
+        eff_target = max(target_scale, min_readable_scale) if target_scale > 0 else min_readable_scale
+        if metrics["scale"] >= eff_target - 1e-6:
+            return lay, metrics
+
+    assert best_lay is not None and best_metrics is not None
+    return best_lay, best_metrics
+
+
+def _chunk_children_to_fit(
+    src_tree: FamilyTree,
+    base_ids: set[str],
+    cur_roots: list[str],
+    children_ids: list[str],
+    avail_w: float,
+    avail_h: float,
+    layout_style: str,
+    min_readable_scale: float,
+) -> list[tuple[list[str], FamilyTree, Layout, dict]]:
+    """Teilt eine breite Kinderliste in lesbare Gruppen auf, sodass jede Gruppe auf die Seite passt."""
+    chunks: list[tuple[list[str], FamilyTree, Layout, dict]] = []
+    idx = 0
+    n = len(children_ids)
+    while idx < n:
+        cur_chunk: list[str] = []
+        best_tuple: tuple[list[str], FamilyTree, Layout, dict] | None = None
+        while idx < n:
+            cid = children_ids[idx]
+            cand_chunk = cur_chunk + [cid]
+            cand_ids = set(base_ids)
+            for ch in cand_chunk:
+                cand_ids.add(ch)
+                for sp in src_tree.spouses(ch):
+                    cand_ids.add(sp.id)
+            cand_tree = _build_subtree_from_ids(src_tree, cand_ids, cur_roots)
+            cand_lay, cand_m = layout_dynamic(
+                cand_tree,
+                cand_tree.root_ids,
+                avail_w,
+                avail_h,
+                layout_style=layout_style,
+                min_readable_scale=min_readable_scale,
+            )
+            if cand_m["fits_readably"] or not cur_chunk:
+                cur_chunk = cand_chunk
+                best_tuple = (cur_chunk, cand_tree, cand_lay, cand_m)
+                idx += 1
+                if not cand_m["fits_readably"]:
+                    # Einzelnes Kind (+ Partner) erreicht Grenze -> trotzdem abschließen
+                    break
+            else:
+                break
+        if best_tuple is not None:
+            chunks.append(best_tuple)
+    return chunks
+
+
+def split_tree_into_pages(
+    tree: FamilyTree,
+    root_ids: list[str] | None = None,
+    avail_w: float = 780.0,
+    avail_h: float = 480.0,
+    layout_style: str = "classic",
+    min_readable_scale: float = MIN_READABLE_SCALE,
+    strategy: str = "auto",
+) -> list[dict]:
+    """Teilt einen Stammbaum formatabhängig & dynamisch in garantiert lesbare Seiten auf.
+
+    Prüft für jede Seite das tatsächliche Layout gegen ``(avail_w, avail_h)`` und
+    sorgt dafür, dass jede Seite ``scale >= min_readable_scale`` einhält (sofern
+    strukturell teilbar). Kleine Bäume bleiben automatisch auf einer Seite.
+
+    Rückgabe: Liste von Seiten-Dicts:
+      {"title", "tree", "root_ids", "layout", "page_refs", "back_ref", "fit_metrics"}
+    """
+    roots = [r for r in (root_ids or []) if r in tree.persons]
+    if not roots and tree.persons:
+        roots = _sort_roots_oldest_first(tree, tree.top_roots())
+
+    if not tree.persons:
+        empty_lay = Layout()
+        return [
+            {
+                "title": "Gesamtübersicht",
+                "tree": tree,
+                "root_ids": [],
+                "layout": empty_lay,
+                "page_refs": {},
+                "back_ref": "",
+                "fit_metrics": measure_layout_fit(
+                    empty_lay, avail_w, avail_h, min_readable_scale=min_readable_scale
+                ),
+            }
+        ]
+
+    # 1. Passt der gesamte Baum bereits lesbar auf eine einzige Seite?
+    whole_lay, whole_m = layout_dynamic(
+        tree,
+        roots,
+        avail_w,
+        avail_h,
+        layout_style=layout_style,
+        min_readable_scale=min_readable_scale,
+    )
+    if whole_m["fits_readably"]:
+        return [
+            {
+                "title": "Gesamtübersicht",
+                "tree": tree,
+                "root_ids": list(roots),
+                "layout": whole_lay,
+                "page_refs": {},
+                "back_ref": "",
+                "fit_metrics": whole_m,
+            }
+        ]
+
+    # 2. Strategie "generations": formatabhängige Generationstiefe + Breiten-Chunking
+    if strategy == "generations":
+        cap = estimate_page_capacity(avail_w, avail_h, min_readable_scale=min_readable_scale)
+        # Bei Bäumen, die nicht auf 1 Seite passen, max. 2 Generationen pro Spread
+        # (oder 3 bei sehr hohen/großen Formaten wie A3), damit jede Generationen-Seite
+        # lesbar bleibt und klare Seitenverweise (→ S. 2, ...) erhält.
+        gens_span = 2 if cap["max_cols"] <= 6 else min(3, cap["gens_per_page"])
+        raw_gen_pages = split_tree_by_generations(
+            tree, roots, gens_per_page=max(2, gens_span)
+        )
+        # Erst je Generationen-Spread die (ggf. horizontal aufgeteilten) Teilseiten sammeln
+        spread_groups: list[list[dict]] = []
+        for gp in raw_gen_pages:
+            g_tree: FamilyTree = gp["tree"]
+            g_roots: list[str] = gp.get("root_ids") or g_tree.root_ids
+            g_lay, g_m = layout_dynamic(
+                g_tree,
+                g_roots,
+                avail_w,
+                avail_h,
+                layout_style=layout_style,
+                min_readable_scale=min_readable_scale,
+            )
+            if g_m["fits_readably"] or len(g_roots) <= 1:
+                spread_groups.append(
+                    [
+                        {
+                            "title": gp["title"],
+                            "tree": g_tree,
+                            "root_ids": list(g_roots),
+                            "layout": g_lay,
+                            "page_refs": dict(gp.get("page_refs") or {}),
+                            "back_ref": gp.get("back_ref", ""),
+                            "fit_metrics": g_m,
+                        }
+                    ]
+                )
+            else:
+                # Zu breite Generationen-Seite in lesbare Teil-Seiten nach Wurzeln zerlegen
+                sub_chunks: list[tuple[list[str], FamilyTree, Layout, dict]] = []
+                r_idx = 0
+                while r_idx < len(g_roots):
+                    cur_r: list[str] = []
+                    best_c = None
+                    while r_idx < len(g_roots):
+                        cand_r = cur_r + [g_roots[r_idx]]
+                        keep: set[str] = set()
+                        for rid in cand_r:
+                            keep.update(g_tree.subtree_ids(rid, "descendants"))
+                        c_tree = _build_subtree_from_ids(g_tree, keep, cand_r)
+                        c_lay, c_m = layout_dynamic(
+                            c_tree,
+                            c_tree.root_ids,
+                            avail_w,
+                            avail_h,
+                            layout_style=layout_style,
+                            min_readable_scale=min_readable_scale,
+                        )
+                        if c_m["fits_readably"] or not cur_r:
+                            cur_r = cand_r
+                            best_c = (cur_r, c_tree, c_lay, c_m)
+                            r_idx += 1
+                            if not c_m["fits_readably"]:
+                                break
+                        else:
+                            break
+                    if best_c is not None:
+                        sub_chunks.append(best_c)
+                grp_pages: list[dict] = []
+                for c_i, (_cr, c_tree, c_lay, c_m) in enumerate(sub_chunks, start=1):
+                    c_refs = {
+                        pid: ref
+                        for pid, ref in (gp.get("page_refs") or {}).items()
+                        if pid in c_tree.persons
+                    }
+                    c_title = (
+                        f"{gp['title']} (Teil {c_i}/{len(sub_chunks)})"
+                        if len(sub_chunks) > 1
+                        else gp["title"]
+                    )
+                    grp_pages.append(
+                        {
+                            "title": c_title,
+                            "tree": c_tree,
+                            "root_ids": list(c_tree.root_ids),
+                            "layout": c_lay,
+                            "page_refs": c_refs,
+                            "back_ref": gp.get("back_ref", ""),
+                            "fit_metrics": c_m,
+                        }
+                    )
+                spread_groups.append(grp_pages)
+
+        # Exakte Start-Seitennummer je Spread berechnen und page_refs darauf ausrichten
+        spread_start_page: list[int] = []
+        cursor = 1
+        for grp in spread_groups:
+            spread_start_page.append(cursor)
+            cursor += len(grp)
+
+        result_pages: list[dict] = []
+        for s_idx, grp in enumerate(spread_groups):
+            next_page_no = (
+                spread_start_page[s_idx + 1] if s_idx + 1 < len(spread_groups) else None
+            )
+            for p_entry in grp:
+                if next_page_no is not None and p_entry["page_refs"]:
+                    p_entry["page_refs"] = {
+                        pid: f"→ S. {next_page_no}" for pid in p_entry["page_refs"]
+                    }
+                result_pages.append(p_entry)
+        return result_pages
+
+    # 3. Strategie "auto" / "smart_branches": rekursive, layout-verifizierte Zweig-Aufteilung
+    pages: list[dict] = []
+
+    def _split_recursive(
+        src_tree: FamilyTree,
+        cur_roots: list[str],
+        page_title: str,
+        back_ref: str,
+        depth: int = 0,
+    ) -> None:
+        valid_roots = [r for r in cur_roots if r in src_tree.persons]
+        if not valid_roots:
+            valid_roots = _sort_roots_oldest_first(src_tree, src_tree.top_roots())
+
+        lay, m = layout_dynamic(
+            src_tree,
+            valid_roots,
+            avail_w,
+            avail_h,
+            layout_style=layout_style,
+            min_readable_scale=min_readable_scale,
+        )
+        if m["fits_readably"] or len(src_tree.persons) <= 2 or depth >= 8:
+            pages.append(
+                {
+                    "title": page_title,
+                    "tree": src_tree,
+                    "root_ids": list(valid_roots),
+                    "layout": lay,
+                    "page_refs": {},
+                    "back_ref": back_ref,
+                    "fit_metrics": m,
+                }
+            )
+            return
+
+        # Mehrere unabhängige Wurzel-Komponenten? Erst sauber nach Wurzeln gruppieren!
+        if len(valid_roots) > 1:
+            # Prüfen, ob Wurzeln getrennte Teilbäume bilden
+            root_subtrees: list[tuple[str, set[str]]] = []
+            seen_all: set[str] = set()
+            for r in valid_roots:
+                if r in seen_all:
+                    continue
+                s_ids = src_tree.subtree_ids(r, "descendants")
+                seen_all.update(s_ids)
+                root_subtrees.append((r, s_ids))
+            if len(root_subtrees) > 1:
+                r_idx = 0
+                group_no = 0
+                while r_idx < len(root_subtrees):
+                    group_no += 1
+                    cur_group_roots: list[str] = []
+                    cur_group_ids: set[str] = set()
+                    best_group = None
+                    while r_idx < len(root_subtrees):
+                        r_id, r_ids = root_subtrees[r_idx]
+                        cand_roots = cur_group_roots + [r_id]
+                        cand_ids = cur_group_ids | r_ids
+                        cand_tree = _build_subtree_from_ids(src_tree, cand_ids, cand_roots)
+                        cand_lay, cand_m = layout_dynamic(
+                            cand_tree,
+                            cand_tree.root_ids,
+                            avail_w,
+                            avail_h,
+                            layout_style=layout_style,
+                            min_readable_scale=min_readable_scale,
+                        )
+                        if cand_m["fits_readably"] or not cur_group_roots:
+                            cur_group_roots = cand_roots
+                            cur_group_ids = cand_ids
+                            best_group = (cand_roots, cand_tree, cand_lay, cand_m)
+                            r_idx += 1
+                            if not cand_m["fits_readably"]:
+                                break
+                        else:
+                            break
+                    if best_group is not None:
+                        g_roots, g_tree, g_lay, g_m = best_group
+                        if g_m["fits_readably"]:
+                            p0 = src_tree.get_person(g_roots[0])
+                            lbl = (
+                                f"Linie: {p0.full_name()}"
+                                if (len(g_roots) == 1 and p0)
+                                else f"{page_title} ({group_no})"
+                            )
+                            pages.append(
+                                {
+                                    "title": lbl,
+                                    "tree": g_tree,
+                                    "root_ids": list(g_roots),
+                                    "layout": g_lay,
+                                    "page_refs": {},
+                                    "back_ref": back_ref,
+                                    "fit_metrics": g_m,
+                                }
+                            )
+                        else:
+                            p0 = src_tree.get_person(g_roots[0])
+                            lbl = f"Linie: {p0.full_name()}" if p0 else f"{page_title} ({group_no})"
+                            _split_recursive(g_tree, g_roots, lbl, back_ref, depth=depth + 1)
+                return
+
+        # Einzelne Wurzel (oder Paar): Wurzel + Partner + direkte Kinder erfassen
+        base_ids: set[str] = set()
+        immediate_children: list[str] = []
+        seen_children: set[str] = set()
+        for r in valid_roots:
+            base_ids.add(r)
+            for sp in src_tree.spouses(r):
+                base_ids.add(sp.id)
+            for fam in src_tree.partner_families(r):
+                for cid in _sorted_child_ids(src_tree, fam):
+                    if cid in src_tree.persons and cid not in seen_children and cid not in base_ids:
+                        seen_children.add(cid)
+                        immediate_children.append(cid)
+
+        if not immediate_children:
+            pages.append(
+                {
+                    "title": page_title,
+                    "tree": src_tree,
+                    "root_ids": list(valid_roots),
+                    "layout": lay,
+                    "page_refs": {},
+                    "back_ref": back_ref,
+                    "fit_metrics": m,
+                }
+            )
+            return
+
+        overview_ids = set(base_ids)
+        for cid in immediate_children:
+            overview_ids.add(cid)
+            for sp in src_tree.spouses(cid):
+                overview_ids.add(sp.id)
+
+        # Welche Kinder haben eigene Nachfahren?
+        children_with_desc = [cid for cid in immediate_children if src_tree.children(cid)]
+
+        # Fall A: Keine Enkelkinder (flache, sehr breite Familie) -> Kinder lesbar aufteilen
+        if not children_with_desc:
+            chunks = _chunk_children_to_fit(
+                src_tree,
+                base_ids,
+                valid_roots,
+                immediate_children,
+                avail_w,
+                avail_h,
+                layout_style,
+                min_readable_scale,
+            )
+            for c_i, (_ch, c_tree, c_lay, c_m) in enumerate(chunks, start=1):
+                c_title = (
+                    f"{page_title} (Teil {c_i}/{len(chunks)})"
+                    if len(chunks) > 1
+                    else page_title
+                )
+                pages.append(
+                    {
+                        "title": c_title,
+                        "tree": c_tree,
+                        "root_ids": list(c_tree.root_ids),
+                        "layout": c_lay,
+                        "page_refs": {},
+                        "back_ref": back_ref,
+                        "fit_metrics": c_m,
+                    }
+                )
+            return
+
+        # Fall B: Übersicht + Zweig-Seiten
+        # Kleine Nachfahren-Teilbäume (<= 2 Personen) direkt mit auf die Übersicht nehmen,
+        # solange die Übersicht damit noch lesbar bleibt!
+        branch_children: list[str] = []
+        for cid in children_with_desc:
+            sub_ids = src_tree.subtree_ids(cid, "descendants")
+            cand_ids = overview_ids | sub_ids
+            if len(sub_ids) <= 3:
+                cand_tree = _build_subtree_from_ids(src_tree, cand_ids, valid_roots)
+                _cand_lay, cand_m = layout_dynamic(
+                    cand_tree,
+                    cand_tree.root_ids,
+                    avail_w,
+                    avail_h,
+                    layout_style=layout_style,
+                    min_readable_scale=min_readable_scale,
+                )
+                if cand_m["fits_readably"]:
+                    overview_ids = cand_ids
+                    continue
+            branch_children.append(cid)
+
+        # Tiefe schmale Kette (nur 1 Kind mit Nachfahren): so viele Generationen wie lesbar
+        # auf diese Seite packen, bevor auf die nächste Seite umgebrochen wird!
+        if len(branch_children) == 1 and len(immediate_children) <= 2:
+            frontier = branch_children[0]
+            while True:
+                next_children: list[str] = []
+                for fam in src_tree.partner_families(frontier):
+                    for gcid in _sorted_child_ids(src_tree, fam):
+                        if gcid in src_tree.persons and gcid not in overview_ids:
+                            next_children.append(gcid)
+                if not next_children:
+                    branch_children = []
+                    break
+                cand_ids = set(overview_ids)
+                for gcid in next_children:
+                    cand_ids.add(gcid)
+                    for sp in src_tree.spouses(gcid):
+                        cand_ids.add(sp.id)
+                cand_tree = _build_subtree_from_ids(src_tree, cand_ids, valid_roots)
+                _cand_lay, cand_m = layout_dynamic(
+                    cand_tree,
+                    cand_tree.root_ids,
+                    avail_w,
+                    avail_h,
+                    layout_style=layout_style,
+                    min_readable_scale=min_readable_scale,
+                )
+                if not cand_m["fits_readably"]:
+                    break
+                overview_ids = cand_ids
+                next_with_desc = [gc for gc in next_children if src_tree.children(gc)]
+                if len(next_with_desc) == 1 and len(next_children) <= 2:
+                    frontier = next_with_desc[0]
+                    branch_children = [frontier]
+                else:
+                    branch_children = next_with_desc
+                    break
+
+        overview_tree = _build_subtree_from_ids(src_tree, overview_ids, valid_roots)
+        ov_lay, ov_m = layout_dynamic(
+            overview_tree,
+            overview_tree.root_ids,
+            avail_w,
+            avail_h,
+            layout_style=layout_style,
+            min_readable_scale=min_readable_scale,
+        )
+
+        # Übersicht eintragen (falls zu breit, automatisch in lesbare Teil-Übersichten zerlegen!)
+        def _emit_branches(ov_entry: dict, ov_page_no: int, b_ids: list[str]) -> None:
+            for cid in b_ids:
+                target_page_no = len(pages) + 1
+                ov_entry["page_refs"][cid] = f"→ S. {target_page_no}"
+                branch_tree = src_tree.subtree(cid, "descendants")
+                person = src_tree.get_person(cid)
+                branch_title = (
+                    f"Zweig: {person.full_name()}" if person else f"Zweig {target_page_no}"
+                )
+                branch_back = f"← Übersicht S. {ov_page_no}"
+                if len(branch_tree.persons) < len(src_tree.persons):
+                    _split_recursive(
+                        branch_tree,
+                        [cid],
+                        branch_title,
+                        branch_back,
+                        depth=depth + 1,
+                    )
+                else:
+                    b_lay, b_m = layout_dynamic(
+                        branch_tree,
+                        [cid],
+                        avail_w,
+                        avail_h,
+                        layout_style=layout_style,
+                        min_readable_scale=min_readable_scale,
+                    )
+                    pages.append(
+                        {
+                            "title": branch_title,
+                            "tree": branch_tree,
+                            "root_ids": [cid],
+                            "layout": b_lay,
+                            "page_refs": {},
+                            "back_ref": branch_back,
+                            "fit_metrics": b_m,
+                        }
+                    )
+
+        if ov_m["fits_readably"]:
+            my_page_no = len(pages) + 1
+            entry: dict = {
+                "title": page_title,
+                "tree": overview_tree,
+                "root_ids": list(overview_tree.root_ids),
+                "layout": ov_lay,
+                "page_refs": {},
+                "back_ref": back_ref,
+                "fit_metrics": ov_m,
+            }
+            pages.append(entry)
+            _emit_branches(entry, my_page_no, branch_children)
+        else:
+            # Selbst die Übersicht ist breiter als die Seite -> direkte Kinder chunkweise aufteilen
+            # und zugehörige Zweig-Seiten direkt hinter jedem Übersichts-Teil einfügen.
+            branch_set = set(branch_children)
+            chunks = _chunk_children_to_fit(
+                src_tree,
+                base_ids,
+                valid_roots,
+                immediate_children,
+                avail_w,
+                avail_h,
+                layout_style,
+                min_readable_scale,
+            )
+            for c_i, (ch_list, c_tree, c_lay, c_m) in enumerate(chunks, start=1):
+                c_page_no = len(pages) + 1
+                c_title = (
+                    f"{page_title} (Teil {c_i}/{len(chunks)})"
+                    if len(chunks) > 1
+                    else page_title
+                )
+                c_entry: dict = {
+                    "title": c_title,
+                    "tree": c_tree,
+                    "root_ids": list(c_tree.root_ids),
+                    "layout": c_lay,
+                    "page_refs": {},
+                    "back_ref": back_ref,
+                    "fit_metrics": c_m,
+                }
+                pages.append(c_entry)
+                chunk_branches = [cid for cid in ch_list if cid in branch_set]
+                _emit_branches(c_entry, c_page_no, chunk_branches)
+
+    _split_recursive(tree, roots, "Übersicht", "")
+    return pages
+
 
