@@ -12,6 +12,7 @@ und verlustfreien SVG-Export.
 from __future__ import annotations
 
 import base64
+import hashlib
 import inspect
 import io
 import math
@@ -19,6 +20,7 @@ import mimetypes
 import os
 import random
 import re
+import sys
 import zlib
 from html import escape as html_escape
 from pathlib import Path
@@ -26,7 +28,13 @@ from pathlib import Path
 from . import layout as _layout_mod
 from .layout import BOX_H, BOX_W, Edge, Layout, layout_for_view
 from .model import FamilyTree
-from .themes import PAGE_SIZES, RELATION_VISUALS, get_theme
+from .themes import (
+    PAGE_SIZES,
+    RELATION_VISUALS,
+    get_theme,
+    get_theme_tokens,
+    theme_supports_heritage_art,
+)
 
 try:
     from PIL import Image as _PILImage
@@ -401,6 +409,229 @@ def _image_to_data_uri(path: str, max_px: int = 160) -> str | None:
         }.get(p.suffix.lower(), "image/jpeg")
     encoded = base64.b64encode(raw).decode("ascii")
     return f"data:{mime};base64,{encoded}"
+
+
+# ---------------------------------------------------------------------------
+# Heritage-Artwork-Assets (assets/*.png) mit sauberem Fallback & Caching
+# ---------------------------------------------------------------------------
+
+_ASSET_JPEG_CACHE: dict[tuple, tuple[bytes, int, int] | None] = {}
+_ASSET_URI_CACHE: dict[tuple, str | None] = {}
+
+
+def clear_heritage_asset_cache() -> None:
+    """Leert den In-Memory-Cache für geladene Export-Illustrationen."""
+    _ASSET_JPEG_CACHE.clear()
+    _ASSET_URI_CACHE.clear()
+
+
+def _resolve_asset_path(filename: str) -> Path | None:
+    """Sucht eine Asset-Datei über stammbaum.asset_path bzw. PyInstaller-_MEIPASS / Repo-assets/."""
+    if not filename:
+        return None
+    try:
+        from . import asset_path as _shared_asset_path
+
+        shared = _shared_asset_path(filename)
+        if shared is not None and shared.is_file() and shared.stat().st_size > 0:
+            return shared
+    except Exception:
+        pass
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "assets" / filename)
+    pkg_root = Path(__file__).resolve().parent.parent
+    candidates.append(pkg_root / "assets" / filename)
+    candidates.append(Path.cwd() / "assets" / filename)
+    for cand in candidates:
+        try:
+            if cand.is_file() and cand.stat().st_size > 0:
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+def _rgb_255(hex_color: str) -> tuple[int, int, int]:
+    r, g, b = _hex_to_rgb(hex_color)
+    return (
+        max(0, min(255, int(round(r * 255)))),
+        max(0, min(255, int(round(g * 255)))),
+        max(0, min(255, int(round(b * 255)))),
+    )
+
+
+def _prepare_heritage_rgba(
+    path: Path,
+    max_px: int = 480,
+    opacity: float = 1.0,
+    flip_x: bool = False,
+    flip_y: bool = False,
+    tint_hex: str | None = None,
+):
+    """Lädt ein Heritage-PNG als RGBA, optional gespiegelt, getönt & mit Deckkraft skaliert."""
+    if _PILImage is None:
+        return None
+    try:
+        with _PILImage.open(path) as raw_img:
+            img = raw_img.convert("RGBA")
+    except Exception:
+        return None
+
+    if flip_x:
+        img = img.transpose(_PILImage.Transpose.FLIP_LEFT_RIGHT)
+    if flip_y:
+        img = img.transpose(_PILImage.Transpose.FLIP_TOP_BOTTOM)
+
+    if max_px > 0 and (img.width > max_px or img.height > max_px):
+        img.thumbnail((max_px, max_px), _PILImage.Resampling.LANCZOS)
+
+    if tint_hex:
+        # Auf dunklen Themes dunkle Tusche-/Blattlinien sanft in die Ornamentfarbe einfärben
+        tr, tg, tb = _rgb_255(tint_hex)
+        r_ch, g_ch, b_ch, a_ch = img.split()
+        tinted = _PILImage.new("RGBA", img.size, (tr, tg, tb, 255))
+        tinted.putalpha(a_ch)
+        img = tinted
+
+    eff_op = max(0.0, min(1.0, float(opacity)))
+    if eff_op < 0.999:
+        r_ch, g_ch, b_ch, a_ch = img.split()
+        a_ch = a_ch.point(lambda a: int(round(a * eff_op)))
+        img = _PILImage.merge("RGBA", (r_ch, g_ch, b_ch, a_ch))
+
+    return img
+
+
+def _load_heritage_asset_jpeg(
+    filename: str,
+    bg_hex: str,
+    max_px: int = 480,
+    opacity: float = 1.0,
+    flip_x: bool = False,
+    flip_y: bool = False,
+    tint_hex: str | None = None,
+    quality: int = 86,
+) -> tuple[bytes, int, int] | None:
+    """Kompositiert ein Heritage-PNG nahtlos auf bg_hex und liefert (JPEG-Bytes, w, h) für PDF."""
+    asset_path = _resolve_asset_path(filename)
+    if asset_path is None:
+        return None
+    try:
+        mtime = asset_path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+    key = (
+        str(asset_path),
+        mtime,
+        (bg_hex or "").lower(),
+        int(max_px),
+        round(float(opacity), 3),
+        bool(flip_x),
+        bool(flip_y),
+        (tint_hex or "").lower(),
+        int(quality),
+    )
+    if key in _ASSET_JPEG_CACHE:
+        return _ASSET_JPEG_CACHE[key]
+
+    rgba = _prepare_heritage_rgba(
+        asset_path,
+        max_px=max_px,
+        opacity=opacity,
+        flip_x=flip_x,
+        flip_y=flip_y,
+        tint_hex=tint_hex,
+    )
+    if rgba is None or _PILImage is None:
+        _ASSET_JPEG_CACHE[key] = None
+        return None
+
+    try:
+        bg_rgb = _rgb_255(bg_hex)
+        canvas = _PILImage.new("RGB", rgba.size, bg_rgb)
+        canvas.paste(rgba, mask=rgba.split()[-1])
+        buf = io.BytesIO()
+        canvas.save(buf, format="JPEG", quality=quality, optimize=True)
+        res = (buf.getvalue(), canvas.width, canvas.height)
+    except Exception:
+        res = None
+    _ASSET_JPEG_CACHE[key] = res
+    return res
+
+
+def _load_heritage_asset_data_uri(
+    filename: str,
+    max_px: int = 480,
+    opacity: float = 1.0,
+    flip_x: bool = False,
+    flip_y: bool = False,
+    tint_hex: str | None = None,
+) -> str | None:
+    """Lädt ein Heritage-PNG als kompakten Base64-PNG-Data-URI (mit Transparenz) für SVG & HTML."""
+    asset_path = _resolve_asset_path(filename)
+    if asset_path is None:
+        return None
+    try:
+        mtime = asset_path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+    key = (
+        str(asset_path),
+        mtime,
+        int(max_px),
+        round(float(opacity), 3),
+        bool(flip_x),
+        bool(flip_y),
+        (tint_hex or "").lower(),
+    )
+    if key in _ASSET_URI_CACHE:
+        return _ASSET_URI_CACHE[key]
+
+    uri: str | None = None
+    if _PILImage is not None:
+        rgba = _prepare_heritage_rgba(
+            asset_path,
+            max_px=max_px,
+            opacity=opacity,
+            flip_x=flip_x,
+            flip_y=flip_y,
+            tint_hex=tint_hex,
+        )
+        if rgba is not None:
+            try:
+                buf = io.BytesIO()
+                rgba.save(buf, format="PNG", optimize=True)
+                encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+                uri = f"data:image/png;base64,{encoded}"
+            except Exception:
+                uri = None
+    elif not flip_x and not flip_y and not tint_hex and opacity >= 0.99:
+        try:
+            raw = asset_path.read_bytes()
+            if raw and len(raw) <= 2 * 1024 * 1024:
+                encoded = base64.b64encode(raw).decode("ascii")
+                uri = f"data:image/png;base64,{encoded}"
+        except OSError:
+            uri = None
+
+    _ASSET_URI_CACHE[key] = uri
+    return uri
+
+
+def _asset_dimensions(filename: str) -> tuple[int, int] | None:
+    """Liefert (width, height) eines Heritage-Assets für korrektes Seitenverhältnis."""
+    asset_path = _resolve_asset_path(filename)
+    if asset_path is None or _PILImage is None:
+        return None
+    try:
+        with _PILImage.open(asset_path) as img:
+            return img.size
+    except Exception:
+        return None
 
 
 
@@ -881,21 +1112,26 @@ class PDF:
         )
         page_ids: list[int] = []
         pages_obj_index = add(b"<< /Type /Pages /Kids [] /Count 0 >>")  # Platzhalter
+        image_obj_cache: dict[tuple[int, int, bytes], int] = {}
         for page in self.pages:
             xobjects = ""
             res_entries = []
             for img in page["images"]:
-                img_id = add(
-                    b"<< /Type /XObject /Subtype /Image /Width "
-                    + str(img["jw"]).encode()
-                    + b" /Height "
-                    + str(img["jh"]).encode()
-                    + b" /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length "
-                    + str(len(img["data"])).encode()
-                    + b" >>\nstream\n"
-                    + img["data"]
-                    + b"\nendstream"
-                )
+                img_key = (img["jw"], img["jh"], hashlib.sha1(img["data"]).digest())
+                img_id = image_obj_cache.get(img_key)
+                if img_id is None:
+                    img_id = add(
+                        b"<< /Type /XObject /Subtype /Image /Width "
+                        + str(img["jw"]).encode()
+                        + b" /Height "
+                        + str(img["jh"]).encode()
+                        + b" /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length "
+                        + str(len(img["data"])).encode()
+                        + b" >>\nstream\n"
+                        + img["data"]
+                        + b"\nendstream"
+                    )
+                    image_obj_cache[img_key] = img_id
                 res_entries.append(f"{img['name']} {img_id} 0 R")
             if res_entries:
                 xobjects = "/XObject << " + " ".join(res_entries) + " >>"
@@ -1102,6 +1338,86 @@ def _draw_rosette_pdf(
     pdf.circle(cx, cy, r * 0.32, fill=center_col)
 
 
+def _draw_heritage_overlay_pdf(
+    pdf: PDF,
+    pw: float,
+    ph: float,
+    margin: float,
+    theme: dict,
+    page_bg: str,
+    art: str,
+) -> tuple[bool, bool]:
+    """Zeichnet optionale Heritage-PNG-Illustrationen (Wasserzeichen & 4 Eck-Ornamente) ins PDF.
+
+    Gibt (has_watermark, has_corners) zurück; bei fehlenden Assets oder art == 'minimal'
+    wird (False, False) zurückgegeben und der Vektor-Fallback übernimmt nahtlos.
+    """
+    if art == "minimal":
+        return False, False
+
+    tokens = get_theme_tokens(theme)
+    is_dark = bool(theme.get("is_dark", False))
+    ornament = str(theme.get("ornament_color") or theme["accent"])
+    ins = max(10.0, margin * 0.45)
+
+    has_wm = False
+    wm_op = max(0.08, min(0.18, float(tokens.get("watermark_opacity", 0.14))))
+    wm_tint = ornament if is_dark else None
+    wm = _load_heritage_asset_jpeg(
+        "tree_watermark.png",
+        page_bg,
+        max_px=560,
+        opacity=wm_op,
+        tint_hex=wm_tint,
+        quality=84,
+    )
+    if wm is not None:
+        wm_data, wm_jw, wm_jh = wm
+        wm_box = min(pw - 2 * margin, ph - 2 * margin) * 0.62
+        if wm_box >= 90.0 and wm_jw > 0 and wm_jh > 0:
+            aspect = wm_jw / float(wm_jh)
+            if aspect >= 1.0:
+                wm_w = wm_box
+                wm_h = wm_box / aspect
+            else:
+                wm_h = wm_box
+                wm_w = wm_box * aspect
+            wm_x = (pw - wm_w) / 2.0
+            wm_y = ph * 0.47 - wm_h / 2.0
+            pdf.jpeg_bytes(wm_data, wm_jw, wm_jh, wm_x, wm_y, wm_w, wm_h)
+            has_wm = True
+
+    has_corners = False
+    orn_op = max(0.32, min(0.75, float(tokens.get("ornament_opacity", 0.62))))
+    orn_tint = ornament if is_dark else None
+    c_size = max(34.0, min(86.0, min(pw, ph) * 0.105))
+    c_pad = ins + 2.5
+    corners = (
+        (c_pad, ph - c_pad - c_size, False, False),                 # oben links
+        (pw - c_pad - c_size, ph - c_pad - c_size, True, False),    # oben rechts
+        (c_pad, c_pad, False, True),                                # unten links
+        (pw - c_pad - c_size, c_pad, True, True),                   # unten rechts
+    )
+    for cx, cy, fx, fy in corners:
+        loaded = _load_heritage_asset_jpeg(
+            "corner_ornament.png",
+            page_bg,
+            max_px=260,
+            opacity=orn_op,
+            flip_x=fx,
+            flip_y=fy,
+            tint_hex=orn_tint,
+            quality=86,
+        )
+        if loaded is None:
+            break
+        c_data, c_jw, c_jh = loaded
+        pdf.jpeg_bytes(c_data, c_jw, c_jh, cx, cy, c_size, c_size)
+        has_corners = True
+
+    return has_wm, has_corners
+
+
 def _draw_page_artwork_pdf(
     pdf: PDF,
     pw: float,
@@ -1128,14 +1444,24 @@ def _draw_page_artwork_pdf(
     ins = max(10.0, margin * 0.45)
     frame_rad = 0.0 if card_rad <= 0.0 else 12.0 * s
 
+    has_wm, has_corners = _draw_heritage_overlay_pdf(pdf, pw, ph, margin, theme, page_bg, art)
+
     if art == "botanical":
-        pdf.rounded_rect(ins, ins, pw - 2 * ins, ph - 2 * ins, frame_rad, stroke=soft_3, lw=1.0)
+        pdf.rounded_rect(ins, ins, pw - 2 * ins, ph - 2 * ins, frame_rad, stroke=soft_3, lw=1.05)
         if use_stitch:
             pdf.dashed_rounded_rect(
                 ins + 4.5 * s, ins + 4.5 * s, pw - 2 * (ins + 4.5 * s), ph - 2 * (ins + 4.5 * s),
                 max(0.0, frame_rad - 3.0 * s), stroke=stitch_col, lw=0.65, dash=(3.0, 3.0),
             )
-        # Mehrschichtige Aquarell-Blätterkrone + organischer Baumstamm
+        if has_wm:
+            # Feine treibende Seitenblättchen ergänzen das Kupferstich-Wasserzeichen harmonisch
+            leaf1 = _blend_hex(page_bg, ornament, 0.34)
+            leaf2 = _blend_hex(page_bg, theme["accent"], 0.24)
+            for frac, ang in ((0.28, 28), (0.50, -24), (0.72, 34)):
+                pdf.ellipse(ins + 12 * s, ph * frac, 5.2 * s, 2.2 * s, fill=leaf1, angle=ang)
+                pdf.ellipse(pw - ins - 12 * s, ph * (1.0 - frac), 5.2 * s, 2.2 * s, fill=leaf2, angle=-ang)
+            return
+        # Vektor-Fallback: Mehrschichtige Aquarell-Blätterkrone + organischer Baumstamm
         cx = pw / 2.0
         canopy_y = ph * 0.56
         pdf.ellipse(cx, canopy_y + 18 * s, pw * 0.35, ph * 0.21, fill=soft_2)
@@ -1433,6 +1759,65 @@ def _draw_page_artwork_pdf(
         pdf.text_centered(cx_c, cy_c - 3.5 * s, monogram, 9.5 * s, border_outer, bold=True, serif=True, max_width=18 * s)
 
 
+def _heritage_overlay_svg(
+    w: float,
+    h: float,
+    ins: float,
+    theme: dict,
+    art: str,
+) -> tuple[list[str], bool, bool]:
+    """Erzeugt optionale eingebettete Heritage-PNG-Akzente (Wasserzeichen & 4 Eck-Ornamente) für SVG."""
+    if art == "minimal":
+        return [], False, False
+
+    tokens = get_theme_tokens(theme)
+    is_dark = bool(theme.get("is_dark", False))
+    ornament = str(theme.get("ornament_color") or theme["accent"])
+    elems: list[str] = []
+    has_wm = False
+    has_corners = False
+
+    wm_op = max(0.08, min(0.18, float(tokens.get("watermark_opacity", 0.14))))
+    wm_tint = ornament if is_dark else None
+    wm_uri = _load_heritage_asset_data_uri("tree_watermark.png", max_px=520, opacity=1.0, tint_hex=wm_tint)
+    if wm_uri:
+        wm_box = min(w - 2 * ins, h - 2 * ins) * 0.58
+        if wm_box >= 100.0:
+            wm_x = (w - wm_box) / 2.0
+            wm_y = h * 0.53 - wm_box / 2.0
+            elems.append(
+                f'    <image x="{wm_x:.1f}" y="{wm_y:.1f}" width="{wm_box:.1f}" height="{wm_box:.1f}" '
+                f'href="{wm_uri}" preserveAspectRatio="xMidYMid meet" opacity="{wm_op:.2f}" />'
+            )
+            has_wm = True
+
+    orn_op = max(0.32, min(0.75, float(tokens.get("ornament_opacity", 0.62))))
+    orn_tint = ornament if is_dark else None
+    corner_uri = _load_heritage_asset_data_uri("corner_ornament.png", max_px=240, opacity=1.0, tint_hex=orn_tint)
+    if corner_uri:
+        c = max(42.0, min(108.0, min(w, h) * 0.115))
+        pad = ins + 3.0
+        elems.append("    <defs>")
+        elems.append(
+            f'      <image id="heritage-corner-ornament" width="{c:.1f}" height="{c:.1f}" '
+            f'href="{corner_uri}" preserveAspectRatio="xMidYMid meet" />'
+        )
+        elems.append("    </defs>")
+        elems.append(f'    <use href="#heritage-corner-ornament" x="{pad:.1f}" y="{pad:.1f}" opacity="{orn_op:.2f}" />')
+        elems.append(
+            f'    <use href="#heritage-corner-ornament" transform="translate({w - pad:.1f}, {pad:.1f}) scale(-1, 1)" opacity="{orn_op:.2f}" />'
+        )
+        elems.append(
+            f'    <use href="#heritage-corner-ornament" transform="translate({pad:.1f}, {h - pad:.1f}) scale(1, -1)" opacity="{orn_op:.2f}" />'
+        )
+        elems.append(
+            f'    <use href="#heritage-corner-ornament" transform="translate({w - pad:.1f}, {h - pad:.1f}) scale(-1, -1)" opacity="{orn_op:.2f}" />'
+        )
+        has_corners = True
+
+    return elems, has_wm, has_corners
+
+
 def _draw_page_artwork_svg(
     w: float,
     h: float,
@@ -1458,6 +1843,9 @@ def _draw_page_artwork_svg(
     frame_rad = 0.0 if card_rad <= 0.0 else 12.0 * s
     out: list[str] = ['  <g class="poster-artwork">']
 
+    heritage_elems, has_wm, has_corners = _heritage_overlay_svg(w, h, ins, theme, art)
+    out.extend(heritage_elems)
+
     def _svg_starburst(cx_s: float, cy_s: float, r_s: float, col: str, halo_c: str) -> None:
         d_s = r_s * 0.58
         out.append(f'    <circle cx="{cx_s:.1f}" cy="{cy_s:.1f}" r="{r_s * 0.55:.1f}" fill="{halo_c}" />')
@@ -1477,6 +1865,14 @@ def _draw_page_artwork_svg(
                 f'    <rect x="{ins + 5 * s:.1f}" y="{ins + 5 * s:.1f}" width="{w - 2 * (ins + 5 * s):.1f}" height="{h - 2 * (ins + 5 * s):.1f}" '
                 f'rx="{max(0.0, frame_rad - 3 * s):.1f}" fill="none" stroke="{stitch_col}" stroke-width="0.8" stroke-dasharray="3.5,3.5" />'
             )
+        if has_wm:
+            leaf1 = _blend_hex(fill_bg, ornament, 0.34)
+            leaf2 = _blend_hex(fill_bg, theme["accent"], 0.24)
+            for frac, ang in ((0.28, 28), (0.50, -24), (0.72, 34)):
+                out.append(f'    <ellipse cx="{ins + 12 * s:.1f}" cy="{h * frac:.1f}" rx="{5.2 * s:.1f}" ry="{2.2 * s:.1f}" fill="{leaf1}" transform="rotate({ang} {ins + 12 * s:.1f} {h * frac:.1f})" />')
+                out.append(f'    <ellipse cx="{w - ins - 12 * s:.1f}" cy="{h * (1.0 - frac):.1f}" rx="{5.2 * s:.1f}" ry="{2.2 * s:.1f}" fill="{leaf2}" transform="rotate({-ang} {w - ins - 12 * s:.1f} {h * (1.0 - frac):.1f})" />')
+            out.append("  </g>")
+            return out
         cx = w / 2.0
         canopy_y = h * 0.44
         out.append(f'    <ellipse cx="{cx:.1f}" cy="{canopy_y - 16 * s:.1f}" rx="{w * 0.35:.1f}" ry="{h * 0.21:.1f}" fill="{soft_2}" />')
@@ -1852,15 +2248,29 @@ def _draw_header(
         pdf.ellipse(right_start + 8.0, line_y + 2.4, 4.0, 1.8, fill=leaf_col, angle=-24)
         pdf.circle(right_start - 3.0, line_y, 1.7, fill=accent)
 
-    # Doppelring-Monogramm-Siegel links im Banner
-    if monogram and (pw - 2 * margin) >= 240.0:
-        emb_r = 11.2
-        emb_cx = margin + 19.0
+    # Doppelring-Wappen-Medaillon (crest.png / book_cover_art.png) oder Monogramm-Siegel links im Banner
+    if (pw - 2 * margin) >= 240.0 and (monogram or art != "minimal"):
+        emb_r = 12.2 if art != "minimal" else 11.2
+        emb_cx = margin + 20.0
         emb_cy = bottom_y + banner_h / 2.0
         emb_bg = _blend_hex(header_bg or theme["bg"], ornament, 0.24)
+        crest_img = None
+        if art != "minimal":
+            crest_img = _load_heritage_asset_jpeg("crest.png", emb_bg, max_px=144, opacity=0.96)
+            if crest_img is None:
+                crest_img = _load_heritage_asset_jpeg("book_cover_art.png", emb_bg, max_px=144, opacity=0.96)
         pdf.circle(emb_cx, emb_cy, emb_r, fill=emb_bg, stroke=accent, lw=0.95)
-        pdf.circle(emb_cx, emb_cy, emb_r - 2.3, stroke=ornament, lw=0.5)
-        pdf.text_centered(emb_cx, emb_cy - 3.2, monogram, 9.2, theme["text"], bold=True, serif=True, max_width=18.0)
+        if crest_img is not None:
+            c_data, c_jw, c_jh = crest_img
+            clip_r = emb_r - 1.4
+            pdf.push_circle_clip(emb_cx, emb_cy, clip_r)
+            pdf.jpeg_bytes(c_data, c_jw, c_jh, emb_cx - clip_r, emb_cy - clip_r, clip_r * 2.0, clip_r * 2.0)
+            pdf.pop_state()
+            pdf.circle(emb_cx, emb_cy, emb_r, stroke=accent, lw=0.95)
+            pdf.circle(emb_cx, emb_cy, emb_r - 1.5, stroke=ornament, lw=0.45)
+        elif monogram:
+            pdf.circle(emb_cx, emb_cy, emb_r - 2.3, stroke=ornament, lw=0.5)
+            pdf.text_centered(emb_cx, emb_cy - 3.2, monogram, 9.2, theme["text"], bold=True, serif=True, max_width=18.0)
 
     pdf.text_centered(cx, title_y, clipped_title, title_fs, theme["text"], bold=True, serif=True, max_width=max_title_w)
 
@@ -1897,13 +2307,14 @@ def _draw_legend_pdf(pdf: PDF, margin: float, pw: float, theme: dict, right_note
     ]
     box_h = 18.0
     box_y = margin
-    note_reserve = 78.0 if right_note else 0.0
-    box_w = min(pw - 2 * margin - note_reserve, 446.0)
+    note_reserve = 82.0 if right_note else 0.0
+    box_w = min(pw - 2 * margin - note_reserve, 452.0)
     card_rad = float(theme.get("card_radius", 8.0))
     leg_rad = 0.0 if card_rad <= 0.0 else box_h / 2.0
     if box_w >= 120.0:
         legend_bg = theme.get("header_bg", theme["box_fill"])
         shadow_col = _blend_hex(theme["bg"], theme.get("box_shadow") or theme["line"], 0.65)
+        sep_col = _blend_hex(legend_bg, theme["line"], 0.45)
         pdf.rounded_rect(margin + 1.5, box_y - 1.5, box_w, box_h, leg_rad, fill=shadow_col)
         pdf.rounded_rect(margin, box_y, box_w, box_h, leg_rad, fill=legend_bg, stroke=theme["line"], lw=0.6)
 
@@ -1911,10 +2322,12 @@ def _draw_legend_pdf(pdf: PDF, margin: float, pw: float, theme: dict, right_note
         mid_y = box_y + box_h / 2.0
         line_len = 14.0
         font_size = 6.8
-        for label, style, col in items:
+        for idx, (label, style, col) in enumerate(items):
             item_w = line_len + 4.0 + len(label) * font_size * 0.52 + 10.0
             if cur_x + item_w > margin + box_w - 6.0:
                 break
+            if idx > 0:
+                pdf.circle(cur_x - 5.0, mid_y, 1.0, fill=sep_col)
             if style == "twin":
                 apex_x = cur_x + line_len / 2.0
                 pdf.line(apex_x, mid_y + 3.5, cur_x + 1.5, mid_y - 3.5, col, 1.3, style="solid")
@@ -1926,7 +2339,7 @@ def _draw_legend_pdf(pdf: PDF, margin: float, pw: float, theme: dict, right_note
 
     if right_note:
         safe_note = _pdf_safe_label(right_note)
-        pdf.text(pw - margin - 70.0, box_y + 5.5, safe_note, 7.5, theme["subtext"], bold=True)
+        pdf.text_right(pw - margin - 4.0, box_y + 5.5, safe_note, 7.5, theme["subtext"], bold=True, max_width=76.0)
 
 
 def _draw_crop_marks_pdf(pdf: PDF, x: float, y: float, w: float, h: float, color: str) -> None:
@@ -3626,17 +4039,32 @@ def export_svg(
         lines.append(f'  <ellipse cx="{right_start + 10:.1f}" cy="{fy - 3.0:.1f}" rx="4.5" ry="2.0" fill="{leaf_col}" transform="rotate(24 {right_start + 10:.1f} {fy - 3.0:.1f})" />')
         lines.append(f'  <circle cx="{right_start - 4:.1f}" cy="{fy:.1f}" r="2.2" fill="{accent}" />')
 
-    if monogram and w >= 280.0:
-        emb_cx = 44.0
+    if w >= 280.0 and (monogram or art != "minimal"):
+        emb_cx = 46.0
         emb_cy = 10.0 + banner_h / 2.0
-        emb_r = 12.0
+        emb_r = 13.5 if art != "minimal" else 12.0
         emb_bg = _blend_hex(header_bg or fill_bg, ornament, 0.24)
+        crest_uri = None
+        if art != "minimal":
+            crest_uri = _load_heritage_asset_data_uri("crest.png", max_px=128, opacity=1.0)
+            if not crest_uri:
+                crest_uri = _load_heritage_asset_data_uri("book_cover_art.png", max_px=128, opacity=1.0)
         lines.append(f'  <circle cx="{emb_cx:.1f}" cy="{emb_cy:.1f}" r="{emb_r:.1f}" fill="{emb_bg}" stroke="{accent}" stroke-width="1.2" />')
-        lines.append(f'  <circle cx="{emb_cx:.1f}" cy="{emb_cy:.1f}" r="{emb_r - 2.6:.1f}" fill="none" stroke="{ornament}" stroke-width="0.7" />')
-        lines.append(
-            f'  <text x="{emb_cx:.1f}" y="{emb_cy + 4.0:.1f}" text-anchor="middle" '
-            f'font-family="Georgia, Times New Roman, serif" font-size="11" font-weight="bold" fill="{theme["text"]}">{html_escape(monogram)}</text>'
-        )
+        if crest_uri:
+            clip_r = emb_r - 1.6
+            lines.append(f'  <clipPath id="clip-header-crest"><circle cx="{emb_cx:.1f}" cy="{emb_cy:.1f}" r="{clip_r:.1f}" /></clipPath>')
+            lines.append(
+                f'  <image x="{emb_cx - clip_r:.1f}" y="{emb_cy - clip_r:.1f}" width="{clip_r * 2:.1f}" height="{clip_r * 2:.1f}" '
+                f'href="{crest_uri}" preserveAspectRatio="xMidYMid slice" clip-path="url(#clip-header-crest)" opacity="0.98" />'
+            )
+            lines.append(f'  <circle cx="{emb_cx:.1f}" cy="{emb_cy:.1f}" r="{emb_r:.1f}" fill="none" stroke="{accent}" stroke-width="1.2" />')
+            lines.append(f'  <circle cx="{emb_cx:.1f}" cy="{emb_cy:.1f}" r="{emb_r - 1.8:.1f}" fill="none" stroke="{ornament}" stroke-width="0.6" />')
+        elif monogram:
+            lines.append(f'  <circle cx="{emb_cx:.1f}" cy="{emb_cy:.1f}" r="{emb_r - 2.6:.1f}" fill="none" stroke="{ornament}" stroke-width="0.7" />')
+            lines.append(
+                f'  <text x="{emb_cx:.1f}" y="{emb_cy + 4.0:.1f}" text-anchor="middle" '
+                f'font-family="Georgia, Times New Roman, serif" font-size="11" font-weight="bold" fill="{theme["text"]}">{html_escape(monogram)}</text>'
+            )
 
     lines.append(
         f'  <text x="{cx:.1f}" y="{title_y:.1f}" text-anchor="middle" font-family="Georgia, Times New Roman, serif" '
@@ -3892,4 +4320,8 @@ def export_svg(
     out = Path(path)
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return out
+
+
+from .htmlexport import export_familienbuch_html, export_html  # noqa: E402, F401
+
 

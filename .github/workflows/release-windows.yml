@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release-Version (z. B. 1.6.1)"
+        description: "Release-Version (z. B. 1.7.0)"
         required: false
-        default: "1.6.1"
+        default: "1.7.0"
 
 permissions:
   contents: write
@@ -29,7 +29,7 @@ jobs:
             $version = $tag.TrimStart("v")
           } else {
             $version = "${{ inputs.version }}"
-            if (-not $version) { $version = "1.6.1" }
+            if (-not $version) { $version = "1.7.0" }
             $tag = "v$version"
           }
           echo "version=$version" >> $env:GITHUB_OUTPUT
@@ -38,6 +38,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+          cache: pip
 
       - name: Abhängigkeiten installieren
         run: |
@@ -56,6 +57,27 @@ jobs:
             --add-data "examples;examples" `
             main.py
         shell: pwsh
+
+      - name: Gebündelte Assets in PyInstaller-Ausgabe prüfen
+        shell: pwsh
+        run: |
+          $bundledDir = if (Test-Path "dist\GideonsStammbaum\_internal\assets") {
+            "dist\GideonsStammbaum\_internal\assets"
+          } else {
+            "dist\GideonsStammbaum\assets"
+          }
+          if (-not (Test-Path $bundledDir)) {
+            throw "Gebündeltes assets-Verzeichnis nicht gefunden: $bundledDir"
+          }
+          $expected = Get-ChildItem -Path "assets" -File | Where-Object { $_.Extension -in ".png", ".ico" }
+          if (-not $expected) { throw "Keine .png/.ico-Dateien in assets/ gefunden!" }
+          foreach ($file in $expected) {
+            $target = Join-Path $bundledDir $file.Name
+            if (-not (Test-Path $target)) {
+              throw "Asset fehlt im PyInstaller-Build: $($file.Name)"
+            }
+          }
+          Write-Host "Alle $($expected.Count) Assets erfolgreich in $bundledDir gebündelt."
 
       - name: Portable ZIP erstellen
         shell: pwsh
@@ -109,6 +131,14 @@ jobs:
 
           ### Alternative: Portable Version
           - **``Gideons-Stammbaum-$ver-Windows-Portable.zip``** entpacken und ``GideonsStammbaum.exe`` direkt starten.
+
+          ### Neu in v1.7.0
+          - **Neues botanisches Heritage-Artwork & App-Icon-Set:** 7 abgestimmte Illustrationen in ``assets/`` (neues App-Icon ``icon.ico``/``icon.png``, Familienwappen ``crest.png``, Aquarell-Willkommensbanner ``gui_banner.png``, Kupferstich-Lebensbaum-Wasserzeichen ``tree_watermark.png``, gespiegelte Eck-Ornamente ``corner_ornament.png`` und Buchdeckel-Medaillon ``book_cover_art.png``) – automatisch im Windows-Installer und der Portable-ZIP enthalten.
+          - **GUI-Update („Familienatelier“):** Wappen-Header, illustriertes Willkommens-Banner mit Tastenkürzel-Übersicht, einheitliches Styling aller Dialoge, Tooltips in der Werkzeugleiste sowie umschaltbare Dekor-Ornamente (``🌿 Dekor``) und Übersichtskarte.
+          - **Anzeigen-Update (Stammbaum-Ansicht):** Dezentes Lebensbaum-Wasserzeichen (auch für Dark-Mode-Themes eingefärbt), 4 gespiegelte botanische Eck-Ornamente, Wappen-Plakette, reichhaltige Personen-Hover-Tooltips sowie eine interaktive **Übersichtskarte (Minimap)** unten rechts mit Klick- & Zieh-Navigation.
+          - **Export-Update (PDF, SVG & HTML-Familienbuch):** Erbstück-Qualität mit integriertem Wasserzeichen, gespiegelten Eck-Ornamenten und Wappen-Medaillon in PDF, SVG und dem neuen druckfertigen HTML-Familienbuch (inkl. illustriertem Deckblatt, eingebettetem SVG-Baum, PDF-Bild-Deduplizierung und weiterhin komplett ohne Software-Branding).
+          - **Mistral KI-Design Timeout-Fix:** Höhere Standard-Timeouts (90 s für Designvorschläge), automatische Wiederholungsversuche mit Backoff bei Timeouts/HTTP 429/5xx, kompakteres JSON-Prompt-Schema mit ``max_tokens``-Begrenzung, URL-Normalisierung sowie nicht-blockierender Hintergrund-Thread mit Fortschrittsbalken & Laufzeitanzeige im Dialog.
+          - **Technische Updates & Zuverlässigkeit:** Gemeinsame PyInstaller/Dev-Ressourcenauflösung (``resource_path``/``asset_path``), atomares Speichern (JSON & ``.stammbaum.zip``), reparierte Ereignis-Bild-Auflösung beim Bundle-Import inkl. Zip-Bomb-Schutz, Erhalt von Trauversen in Teilbäumen & Mehrseiten-Splits, gehärtete & gecachte Datums-Sortierung (inkl. ``ca.``/``um``/``vor``/``nach``), GEDCOM-Vers- & Mehrzeilen-Notiz-Roundtrip sowie erweiterte CI-Tests inkl. Python 3.13 & Asset-Bündelungsprüfung.
 
           ### Neu in v1.6.1
           - **Frei wählbares Kalenderjahr im Geburtstags- & Jubiläumskalender:** Im Kalender-Dialog lässt sich jedes beliebige Jahr direkt eingeben oder per Schnellwahl-Buttons (*Dieses Jahr* / *Nächstes Jahr*) auswählen – z. B. um schon heute den Familienkalender für nächstes Jahr zu erstellen.

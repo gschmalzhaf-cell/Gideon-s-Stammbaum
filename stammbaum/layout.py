@@ -1677,6 +1677,7 @@ def _build_subtree_from_ids(
                 marriage_place=fam.marriage_place,
                 divorce_date=fam.divorce_date,
                 divorce_place=fam.divorce_place,
+                marriage_verse=fam.marriage_verse,
                 note=fam.note,
                 events=list(fam.events),
                 relation_type=fam.relation_type,

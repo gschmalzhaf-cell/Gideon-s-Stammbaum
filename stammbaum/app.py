@@ -11,6 +11,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import tkinter as tk
 from datetime import date, datetime
 from pathlib import Path
@@ -56,8 +58,13 @@ from .themes import (
     PAGE_SIZES,
     RELATION_VISUALS,
     THEMES,
+    blend_hex,
+    contrast_text_color,
     get_theme,
+    get_theme_tokens,
     register_custom_theme,
+    shift_hex,
+    theme_supports_heritage_art,
 )
 
 try:
@@ -84,51 +91,9 @@ GENDER_KEYS = ("m", "f", "d")
 UI_FONT = "Segoe UI" if sys.platform == "win32" else "TkDefaultFont"
 UI_SERIF_FONT = "Georgia"
 
-
-def _shift_hex(hex_color: str, delta: int) -> str:
-    """Verschiebt einen #rrggbb-Farbwert um delta (-255..+255) für Hover-/Active-Zustände."""
-    s = (hex_color or "").strip().lstrip("#")
-    if len(s) != 6:
-        return hex_color
-    try:
-        r = max(0, min(255, int(s[0:2], 16) + delta))
-        g = max(0, min(255, int(s[2:4], 16) + delta))
-        b = max(0, min(255, int(s[4:6], 16) + delta))
-        return f"#{r:02x}{g:02x}{b:02x}"
-    except ValueError:
-        return hex_color
-
-
-def _blend_hex(c1: str, c2: str, t: float) -> str:
-    """Mischt zwei #rrggbb-Farben linear (t=0 -> c1, t=1 -> c2)."""
-    s1 = (c1 or "").strip().lstrip("#")
-    s2 = (c2 or "").strip().lstrip("#")
-    if len(s1) != 6:
-        return c2 if len(s2) == 6 else "#cccccc"
-    if len(s2) != 6:
-        return c1
-    ratio = max(0.0, min(1.0, float(t)))
-    try:
-        r1, g1, b1 = int(s1[0:2], 16), int(s1[2:4], 16), int(s1[4:6], 16)
-        r2, g2, b2 = int(s2[0:2], 16), int(s2[2:4], 16), int(s2[4:6], 16)
-        r = max(0, min(255, int(round(r1 + (r2 - r1) * ratio))))
-        g = max(0, min(255, int(round(g1 + (g2 - g1) * ratio))))
-        b = max(0, min(255, int(round(b1 + (b2 - b1) * ratio))))
-        return f"#{r:02x}{g:02x}{b:02x}"
-    except ValueError:
-        return c1
-
-
-def _contrast_text_color(bg_hex: str) -> str:
-    s = (bg_hex or "").strip().lstrip("#")
-    if len(s) != 6:
-        return "#1c1c1c"
-    try:
-        r, g, b = int(s[0:2], 16) / 255.0, int(s[2:4], 16) / 255.0, int(s[4:6], 16) / 255.0
-        lum = 0.299 * r + 0.587 * g + 0.114 * b
-        return "#ffffff" if lum < 0.58 else "#1f1a16"
-    except ValueError:
-        return "#1c1c1c"
+_shift_hex = shift_hex
+_blend_hex = blend_hex
+_contrast_text_color = contrast_text_color
 
 
 def _enable_windows_dpi() -> None:
@@ -141,8 +106,12 @@ def _enable_windows_dpi() -> None:
 
 
 def _resource_path(rel_path: str) -> Path:
-    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
-    return base / rel_path
+    try:
+        from . import resource_path as _shared_resource_path
+        return _shared_resource_path(rel_path)
+    except Exception:
+        base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+        return base / rel_path
 
 
 def _open_with_os(path: str) -> None:
@@ -223,6 +192,75 @@ def _load_circular_tk_image(path: str, diameter: int, border_color: str, border_
         except Exception:
             pass
     return _load_tk_image(path, d, d)
+
+
+def _load_asset_tk_image(
+    rel_path: str,
+    max_w: int,
+    max_h: int,
+    *,
+    opacity: float = 1.0,
+    flip_x: bool = False,
+    flip_y: bool = False,
+    crop_fit: bool = False,
+    rounded_radius: int = 0,
+    tint_hex: str | None = None,
+):
+    """Lädt ein gebündeltes Grafik-Asset aus ``assets/`` mit optionaler Transparenz/Spiegelung.
+
+    Gibt ``None`` zurück, falls die Datei fehlt oder das Bild nicht geladen werden kann
+    (graceful fallback für Umgebungen ohne Pillow oder fehlende Assets).
+    """
+    asset_path = _resource_path(rel_path)
+    if not asset_path.is_file():
+        return None
+    op = max(0.0, min(1.0, float(opacity)))
+    if op <= 0.01:
+        return None
+    mw = max(8, int(max_w))
+    mh = max(8, int(max_h))
+    if HAS_PILLOW and _PILImage is not None and _PILImageTk is not None:
+        try:
+            with _PILImage.open(str(asset_path)) as raw_img:
+                img = raw_img.convert("RGBA")
+                if crop_fit and _PILImageOps is not None:
+                    img = _PILImageOps.fit(img, (mw, mh), method=_PILImage.Resampling.LANCZOS)
+                else:
+                    img.thumbnail((mw, mh), _PILImage.Resampling.LANCZOS)
+                if flip_x:
+                    img = img.transpose(_PILImage.Transpose.FLIP_LEFT_RIGHT)
+                if flip_y:
+                    img = img.transpose(_PILImage.Transpose.FLIP_TOP_BOTTOM)
+                if tint_hex:
+                    th = tint_hex.strip().lstrip("#")
+                    if len(th) == 6:
+                        rgb = (int(th[0:2], 16), int(th[2:4], 16), int(th[4:6], 16))
+                        alpha_ch = img.getchannel("A")
+                        tinted = _PILImage.new("RGBA", img.size, (*rgb, 255))
+                        tinted.putalpha(alpha_ch)
+                        img = tinted
+                if rounded_radius > 0 and _PILImageDraw is not None:
+                    w_i, h_i = img.size
+                    rad = min(int(rounded_radius), w_i // 2, h_i // 2)
+                    if rad > 0:
+                        mask = _PILImage.new("L", (w_i, h_i), 0)
+                        _PILImageDraw.Draw(mask).rounded_rectangle(
+                            (0, 0, w_i - 1, h_i - 1), radius=rad, fill=255
+                        )
+                        existing_a = img.getchannel("A")
+                        combined_a = _PILImage.new("L", (w_i, h_i), 0)
+                        combined_a.paste(existing_a, (0, 0), mask)
+                        img.putalpha(combined_a)
+                if op < 0.999:
+                    alpha = img.getchannel("A")
+                    alpha = alpha.point(lambda a: int(round(a * op)))
+                    img.putalpha(alpha)
+                return _PILImageTk.PhotoImage(img)
+        except Exception:
+            return None
+    if op >= 0.95 and not flip_x and not flip_y and not tint_hex:
+        return _load_tk_image(str(asset_path), mw, mh)
+    return None
 
 
 class _Tooltip:
@@ -369,6 +407,8 @@ class StammbaumApp(tk.Tk):
         self.scale = 1.0
         self._applied_tree_scale = 1.0
         self.animations_var = tk.BooleanVar(value=True)
+        self.ornaments_var = tk.BooleanVar(value=True)
+        self.minimap_var = tk.BooleanVar(value=True)
         self._anim_after_id: str | None = None
         self._pending_pills: list[tuple] = []
         self._pan_start = [0, 0]
@@ -377,8 +417,17 @@ class StammbaumApp(tk.Tk):
         self._layout: Layout | None = None
         self._origin: tuple[float, float] = (0.0, 0.0)
         self._photo_refs: list = []
+        self._canvas_asset_cache: dict[tuple, object] = {}
+        self._brand_crest_ref = None
+        self._welcome_banner_ref = None
         self._editor_photo_ref = None
         self._inspector_avatar_ref = None
+        self._canvas_tooltip_after: str | None = None
+        self._canvas_tooltip_win: tk.Toplevel | None = None
+        self._minimap_frame: tk.Frame | None = None
+        self._minimap_canvas: tk.Canvas | None = None
+        self._minimap_bounds: tuple[float, float, float, float] | None = None
+        self._minimap_scale_info: tuple[float, float, float, float] | None = None
         self._vars: dict[str, tk.StringVar] = {}
         self._given_changed_var: tk.BooleanVar | None = None
         self._surname_diff_var: tk.BooleanVar | None = None
@@ -419,11 +468,54 @@ class StammbaumApp(tk.Tk):
             if sys.platform == "win32" and ico.exists():
                 self.iconbitmap(default=str(ico))
             elif png.exists():
-                icon_img = tk.PhotoImage(file=str(png))
+                icon_img = _load_asset_tk_image("assets/icon.png", 64, 64)
+                if icon_img is None:
+                    icon_img = tk.PhotoImage(file=str(png))
                 self._icon_ref = icon_img
                 self.iconphoto(True, icon_img)
         except Exception:
             pass
+
+    def _get_cached_asset(
+        self,
+        rel_path: str,
+        max_w: int,
+        max_h: int,
+        *,
+        opacity: float = 1.0,
+        flip_x: bool = False,
+        flip_y: bool = False,
+        crop_fit: bool = False,
+        rounded_radius: int = 0,
+        tint_hex: str | None = None,
+    ):
+        """Lädt ein Grafik-Asset mit In-Memory-Cache für flüssiges Neuzeichnen."""
+        key = (
+            rel_path,
+            int(max_w),
+            int(max_h),
+            round(float(opacity), 2),
+            bool(flip_x),
+            bool(flip_y),
+            bool(crop_fit),
+            int(rounded_radius),
+            str(tint_hex or ""),
+        )
+        if key not in self._canvas_asset_cache:
+            if len(self._canvas_asset_cache) > 48:
+                self._canvas_asset_cache.clear()
+            self._canvas_asset_cache[key] = _load_asset_tk_image(
+                rel_path,
+                max_w,
+                max_h,
+                opacity=opacity,
+                flip_x=flip_x,
+                flip_y=flip_y,
+                crop_fit=crop_fit,
+                rounded_radius=rounded_radius,
+                tint_hex=tint_hex,
+            )
+        return self._canvas_asset_cache[key]
 
     def _configure_styles(self) -> None:
         self._style = ttk.Style(self)
@@ -889,6 +981,16 @@ class StammbaumApp(tk.Tk):
             font=(UI_SERIF_FONT, 9, "bold"),
         )
         style.configure("TSeparator", background=ui_border)
+        style.configure("Card.TFrame", background=ui_surface_alt)
+        style.configure(
+            "Horizontal.TProgressbar",
+            troughcolor=ui_surface_alt,
+            background=ui_accent,
+            bordercolor=ui_border,
+            lightcolor=ui_accent,
+            darkcolor=ui_accent,
+            thickness=8,
+        )
 
         # Scrollbars
         for sb_style in ("TScrollbar", "Vertical.TScrollbar", "Horizontal.TScrollbar"):
@@ -907,12 +1009,16 @@ class StammbaumApp(tk.Tk):
                 background=[("active", ui_border), ("pressed", ui_accent)],
             )
 
-        # Non-ttk Tk widgets (Swatch, Inspector Portrait, Welcome Emblem, Editor Text/Listboxes)
+        # Non-ttk Tk widgets (Swatch, Inspector Portrait, Welcome Emblem, Minimap, Editor Text/Listboxes)
         self._draw_theme_swatch(theme)
         if self._portrait_avatar_canvas is not None and self._portrait_avatar_canvas.winfo_exists():
             self._draw_portrait_monogram(theme)
         if self._welcome_icon_canvas is not None and self._welcome_icon_canvas.winfo_exists():
             self._draw_welcome_emblem(theme)
+        if self._minimap_frame is not None and self._minimap_frame.winfo_exists():
+            self._minimap_frame.configure(bg=ui_border)
+        if self._minimap_canvas is not None and self._minimap_canvas.winfo_exists():
+            self._redraw_minimap(theme)
         for tc in list(self._tab_canvases):
             if tc.winfo_exists():
                 tc.configure(bg=ui_surface)
@@ -1019,7 +1125,7 @@ class StammbaumApp(tk.Tk):
 
     def _brand_title_text(self) -> str:
         studio = "Familienatelier" if i18n.get_language() == "de" else "Family Studio"
-        return f"🌳 {studio}"
+        return studio if self._brand_crest_ref is not None else f"🌳 {studio}"
 
     def _update_stats_pill(self) -> None:
         if self._stats_pill_label is not None and self._stats_pill_label.winfo_exists():
@@ -1140,6 +1246,15 @@ class StammbaumApp(tk.Tk):
         m_view.add_command(label=i18n.tr("zoom_out"), accelerator="Ctrl+-", command=lambda: self.zoom_step(1 / 1.15))
         m_view.add_command(label=i18n.tr("zoom_reset"), accelerator="Ctrl+0", command=self.zoom_reset)
         m_view.add_command(label=i18n.tr("zoom_fit"), command=self.zoom_fit)
+        m_view.add_separator()
+        orn_lbl = "🌿 Zierrahmen & Wasserzeichen" if i18n.get_language() == "de" else "🌿 Heritage Ornaments & Watermark"
+        map_lbl = "🗺 Übersichtskarte (Minimap)" if i18n.get_language() == "de" else "🗺 Overview Minimap"
+        m_view.add_checkbutton(
+            label=orn_lbl, variable=self.ornaments_var, command=lambda: self.redraw(apply_first=False)
+        )
+        m_view.add_checkbutton(
+            label=map_lbl, variable=self.minimap_var, command=self._update_minimap_visibility
+        )
         menubar.add_cascade(label=i18n.tr("view"), menu=m_view)
 
         m_tools = tk.Menu(menubar, tearoff=0)
@@ -1273,10 +1388,14 @@ class StammbaumApp(tk.Tk):
         self._tab_canvases = []
         self._deactivate_tab_wheel()
         self._brand_label = None
+        self._brand_crest_ref = None
         self._stats_pill_label = None
         self._undo_btn = None
         self._redo_btn = None
         self._theme_swatch_canvas = None
+        self._minimap_frame = None
+        self._minimap_canvas = None
+        self._hide_canvas_tooltip()
 
         pal_fn = self._current_ui_palette
 
@@ -1284,11 +1403,18 @@ class StammbaumApp(tk.Tk):
         tb_wrap = ttk.Frame(self, style="Toolbar.TFrame")
         tb_wrap.pack(side=tk.TOP, fill=tk.X)
 
-        # Zeile 1: Warmes Atelier-Banner (Marke + Live-Statistik + Datei + Werkzeuge + Export)
+        # Zeile 1: Warmes Atelier-Banner (Wappen + Marke + Live-Statistik + Datei + Werkzeuge + Export)
         tb1 = ttk.Frame(tb_wrap, style="Banner.TFrame")
         tb1.pack(side=tk.TOP, fill=tk.X)
         tb1_inner = ttk.Frame(tb1, style="Banner.TFrame")
         tb1_inner.pack(fill=tk.X, padx=10, pady=(6, 5))
+
+        crest_img = self._get_cached_asset("assets/crest.png", 26, 26)
+        if crest_img is None:
+            crest_img = self._get_cached_asset("assets/icon.png", 24, 24)
+        self._brand_crest_ref = crest_img
+        if crest_img is not None:
+            ttk.Label(tb1_inner, image=crest_img, style="Banner.TLabel").pack(side=tk.LEFT, padx=(0, 5))
 
         self._brand_label = ttk.Label(
             tb1_inner, text=self._brand_title_text(), style="Brand.TLabel"
@@ -1387,10 +1513,15 @@ class StammbaumApp(tk.Tk):
         self._draw_theme_swatch(get_theme(self.theme_name.get()))
 
         theme_box = ttk.Combobox(
-            g_style, textvariable=self.theme_name, values=list(THEMES), state="readonly", width=9
+            g_style, textvariable=self.theme_name, values=list(THEMES), state="readonly", width=10
         )
         theme_box.pack(side=tk.LEFT, padx=1)
         theme_box.bind("<<ComboboxSelected>>", lambda _e: self.apply_design())
+        _Tooltip(
+            theme_box,
+            lambda: "Farb- und Kartentheme wechseln" if i18n.get_language() == "de" else "Switch color & card theme",
+            palette_fn=pal_fn,
+        )
         self._theme_box = theme_box
 
         g_btn(g_style, i18n.tr("ai_design_btn"), self.open_ai_design_dialog, "tip_ai_design")
@@ -1411,6 +1542,11 @@ class StammbaumApp(tk.Tk):
         )
         layout_box.pack(side=tk.LEFT, padx=1)
         layout_box.bind("<<ComboboxSelected>>", self._on_layout_style_changed)
+        _Tooltip(
+            layout_box,
+            lambda: "Stammbaum-Anordnung wählen" if i18n.get_language() == "de" else "Choose tree layout",
+            palette_fn=pal_fn,
+        )
         self._layout_box = layout_box
 
         view_labels = [self._view_label(k) for k in VIEW_KEYS]
@@ -1420,15 +1556,41 @@ class StammbaumApp(tk.Tk):
         )
         view_box.pack(side=tk.LEFT, padx=1)
         view_box.bind("<<ComboboxSelected>>", self._on_view_mode_changed)
+        _Tooltip(
+            view_box,
+            lambda: "Sichtbaren Zweig / Fokus wählen" if i18n.get_language() == "de" else "Choose visible branch/scope",
+            palette_fn=pal_fn,
+        )
 
         ttk.Separator(tb2, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=4, pady=3)
 
-        # Gruppe 3: Zoom & Animationen
+        # Gruppe 3: Zoom, Dekor & Animationen
         g_zoom = make_group("group_zoom")
-        g_btn(g_zoom, "−", lambda: self.zoom_step(1 / 1.15), width=0)
-        g_btn(g_zoom, "100%", self.zoom_reset, width=0)
-        g_btn(g_zoom, "+", lambda: self.zoom_step(1.15), width=0)
+        zm_out = g_btn(g_zoom, "−", lambda: self.zoom_step(1 / 1.15), width=0)
+        _Tooltip(zm_out, lambda: i18n.tr("zoom_out"), palette_fn=pal_fn)
+        zm_rst = g_btn(g_zoom, "100%", self.zoom_reset, width=0)
+        _Tooltip(zm_rst, lambda: i18n.tr("zoom_reset"), palette_fn=pal_fn)
+        zm_in = g_btn(g_zoom, "+", lambda: self.zoom_step(1.15), width=0)
+        _Tooltip(zm_in, lambda: i18n.tr("zoom_in"), palette_fn=pal_fn)
         g_btn(g_zoom, f"⊡ {i18n.tr('zoom_fit')}", self.zoom_fit, "tip_zoom_fit")
+        decor_lbl = "🌿 Dekor" if i18n.get_language() == "de" else "🌿 Decor"
+        decor_cb = ttk.Checkbutton(
+            g_zoom,
+            text=decor_lbl,
+            variable=self.ornaments_var,
+            command=lambda: self.redraw(apply_first=False),
+            style="Toolbar.TCheckbutton",
+        )
+        decor_cb.pack(side=tk.LEFT, padx=(3, 0))
+        _Tooltip(
+            decor_cb,
+            lambda: (
+                "Wasserzeichen & botanische Eck-Ornamente ein-/ausblenden"
+                if i18n.get_language() == "de"
+                else "Toggle heritage watermark & botanical corner ornaments"
+            ),
+            palette_fn=pal_fn,
+        )
         ttk.Checkbutton(
             g_zoom,
             text=i18n.tr("animations_toggle"),
@@ -1450,10 +1612,46 @@ class StammbaumApp(tk.Tk):
         self.canvas = tk.Canvas(canvas_wrap, bg=self.bg_color.get(), highlightthickness=0)
         xbar = ttk.Scrollbar(canvas_wrap, orient=tk.HORIZONTAL, command=self.canvas.xview)
         ybar = ttk.Scrollbar(canvas_wrap, orient=tk.VERTICAL, command=self.canvas.yview)
-        self.canvas.configure(xscrollcommand=xbar.set, yscrollcommand=ybar.set)
+
+        def _on_xscroll(first: str, last: str) -> None:
+            xbar.set(first, last)
+            self._update_minimap_viewport()
+
+        def _on_yscroll(first: str, last: str) -> None:
+            ybar.set(first, last)
+            self._update_minimap_viewport()
+
+        self.canvas.configure(xscrollcommand=_on_xscroll, yscrollcommand=_on_yscroll)
         self.canvas.grid(row=0, column=0, sticky="nsew")
         ybar.grid(row=0, column=1, sticky="ns")
         xbar.grid(row=1, column=0, sticky="ew")
+
+        # Interaktive Übersichtskarte (Minimap) unten rechts über dem Canvas
+        cur_pal = self._ui_palette(get_theme(self.theme_name.get()))
+        self._minimap_frame = tk.Frame(
+            canvas_wrap, bg=str(cur_pal["ui_border"]), bd=0, highlightthickness=0
+        )
+        self._minimap_canvas = tk.Canvas(
+            self._minimap_frame,
+            width=174,
+            height=112,
+            bg=str(cur_pal["ui_surface"]),
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self._minimap_canvas.pack(padx=1, pady=1)
+        self._minimap_canvas.bind("<ButtonPress-1>", self._on_minimap_pan)
+        self._minimap_canvas.bind("<B1-Motion>", self._on_minimap_pan)
+        _Tooltip(
+            self._minimap_canvas,
+            lambda: (
+                "Übersichtskarte: Klicken oder ziehen zum Navigieren"
+                if i18n.get_language() == "de"
+                else "Overview minimap: click or drag to pan"
+            ),
+            palette_fn=pal_fn,
+        )
 
         self.legend_canvas = tk.Canvas(canvas_wrap, height=36, highlightthickness=0)
         self.legend_canvas.grid(row=2, column=0, columnspan=2, sticky="ew")
@@ -1516,18 +1714,36 @@ class StammbaumApp(tk.Tk):
         p = self.tree.get_person(self.selected_id) if self.selected_id else None
 
         if p is None:
-            welcome = ttk.Frame(self.editor, padding=(18, 24, 18, 18), style="Sidebar.TFrame")
+            welcome = ttk.Frame(self.editor, padding=(16, 16, 16, 16), style="Sidebar.TFrame")
             welcome.pack(fill=tk.BOTH, expand=True)
 
-            self._welcome_icon_canvas = tk.Canvas(
-                welcome, width=88, height=88, highlightthickness=0, bd=0, bg=str(pal["ui_surface"])
+            banner_img = self._get_cached_asset(
+                "assets/gui_banner.png", 346, 148, crop_fit=True, rounded_radius=12
             )
-            self._welcome_icon_canvas.pack(pady=(6, 10))
-            self._draw_welcome_emblem(theme)
+            self._welcome_banner_ref = banner_img
+            if banner_img is not None:
+                banner_frame = tk.Frame(
+                    welcome, bg=str(pal["ui_border"]), bd=0, highlightthickness=0
+                )
+                banner_frame.pack(pady=(0, 12))
+                tk.Label(
+                    banner_frame,
+                    image=banner_img,
+                    bg=str(pal["ui_surface"]),
+                    bd=0,
+                    highlightthickness=0,
+                ).pack(padx=1, pady=1)
+            else:
+                self._welcome_icon_canvas = tk.Canvas(
+                    welcome, width=88, height=88, highlightthickness=0, bd=0, bg=str(pal["ui_surface"])
+                )
+                self._welcome_icon_canvas.pack(pady=(6, 10))
+                self._draw_welcome_emblem(theme)
 
+            title_prefix = "" if self._brand_crest_ref is not None else "🌳 "
             ttk.Label(
                 welcome,
-                text="🌳 " + i18n.tr("welcome_title"),
+                text=title_prefix + i18n.tr("welcome_title"),
                 style="WelcomeTitle.TLabel",
                 wraplength=340,
                 justify=tk.CENTER,
@@ -1538,10 +1754,10 @@ class StammbaumApp(tk.Tk):
                 style="WelcomeSub.TLabel",
                 wraplength=330,
                 justify=tk.CENTER,
-            ).pack(pady=(0, 18))
+            ).pack(pady=(0, 16))
 
             starter_btns = ttk.Frame(welcome, style="Sidebar.TFrame")
-            starter_btns.pack(fill=tk.X, padx=10)
+            starter_btns.pack(fill=tk.X, padx=8)
             ttk.Button(
                 starter_btns,
                 text=i18n.tr("welcome_example"),
@@ -1559,14 +1775,36 @@ class StammbaumApp(tk.Tk):
                 command=self.open_file,
             ).pack(fill=tk.X)
 
-            ttk.Separator(welcome, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=(20, 12))
+            ttk.Separator(welcome, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=(16, 10))
             ttk.Label(
                 welcome,
                 text=i18n.tr("click_hint"),
                 wraplength=320,
                 justify=tk.CENTER,
                 style="Muted.TLabel",
-            ).pack()
+            ).pack(pady=(0, 10))
+
+            tips_card = ttk.LabelFrame(
+                welcome,
+                text="Tastenkürzel" if i18n.get_language() == "de" else "Shortcuts",
+                style="Card.TLabelframe",
+            )
+            tips_card.pack(fill=tk.X, padx=4, pady=(2, 0))
+            tips_lines = (
+                "Strg+F  Suche · Strg+Z / Y  Rückgängig\n"
+                "Strg+P  Drucken / Export · Mausrad  Zoom\n"
+                "Ziehen  Verschieben · Rechtsklick  Aktionen"
+                if i18n.get_language() == "de"
+                else "Ctrl+F  Search · Ctrl+Z / Y  Undo/Redo\n"
+                "Ctrl+P  Print / Export · Wheel  Zoom\n"
+                "Drag  Pan · Right-click  Quick actions"
+            )
+            ttk.Label(
+                tips_card,
+                text=tips_lines,
+                style="Muted.TLabel",
+                justify=tk.LEFT,
+            ).pack(anchor=tk.W)
             return
 
         # Oberer Personen-Steckbrief mit Portrait-Medaillon & Schnellaktionen
@@ -2253,15 +2491,279 @@ class StammbaumApp(tk.Tk):
         self.canvas.bind("<MouseWheel>", self._on_wheel)
         self.canvas.bind("<Button-4>", lambda e: self._zoom_at(1.12, e.x, e.y))
         self.canvas.bind("<Button-5>", lambda e: self._zoom_at(1 / 1.12, e.x, e.y))
+        self.canvas.bind("<Configure>", lambda _e: self._update_minimap_viewport())
+
+    def _hide_canvas_tooltip(self) -> None:
+        if self._canvas_tooltip_after is not None:
+            try:
+                self.after_cancel(self._canvas_tooltip_after)
+            except Exception:
+                pass
+            self._canvas_tooltip_after = None
+        if self._canvas_tooltip_win is not None:
+            try:
+                if self._canvas_tooltip_win.winfo_exists():
+                    self._canvas_tooltip_win.destroy()
+            except tk.TclError:
+                pass
+            self._canvas_tooltip_win = None
+
+    def _schedule_canvas_tooltip(self, pid: str, rx: int, ry: int) -> None:
+        self._hide_canvas_tooltip()
+        try:
+            self._canvas_tooltip_after = self.after(
+                480, lambda p=pid, x=rx, y=ry: self._show_canvas_person_tooltip(p, x, y)
+            )
+        except tk.TclError:
+            pass
+
+    def _show_canvas_person_tooltip(self, pid: str, rx: int, ry: int) -> None:
+        self._canvas_tooltip_after = None
+        if self._drag_moved or self._hovered_pid != pid:
+            return
+        p = self.tree.get_person(pid)
+        if p is None:
+            return
+        theme = get_theme(self.theme_name.get())
+        pal = self._ui_palette(theme)
+        bar_key = {"m": "male_bar", "f": "female_bar"}.get(p.gender, "diverse_bar")
+        bar_col = str(theme.get(bar_key, pal["ui_accent"]))
+        bg = str(pal["ui_surface"])
+        fg = str(pal["ui_text"])
+        muted = str(pal["ui_muted"])
+        border = str(pal["ui_border"])
+
+        lines: list[tuple[str, str, tuple]] = []
+        lines.append((p.full_name(), fg, (UI_SERIF_FONT, 10, "bold")))
+        name_sub = p.display_name_changes()
+        if name_sub:
+            lines.append((name_sub, muted, (UI_SERIF_FONT, 8, "italic")))
+        span = p.life_span()
+        if span:
+            lines.append((span, muted, (UI_FONT, 8)))
+        places: list[str] = []
+        if (p.birth_place or "").strip():
+            places.append(f"* {p.birth_place.strip()}")
+        if (p.death_place or "").strip():
+            places.append(f"† {p.death_place.strip()}")
+        if places:
+            lines.append(("  ·  ".join(places), muted, (UI_FONT, 8)))
+
+        spouses = self.tree.spouses(p.id)
+        children = self.tree.children(p.id)
+        rel_parts: list[str] = []
+        if spouses:
+            rel_parts.append(
+                f"{len(spouses)} Partner" if i18n.get_language() == "de" else f"{len(spouses)} partner(s)"
+            )
+        if children:
+            rel_parts.append(
+                f"{len(children)} Kind(er)" if i18n.get_language() == "de" else f"{len(children)} child(ren)"
+            )
+        if rel_parts:
+            lines.append((" · ".join(rel_parts), bar_col, (UI_FONT, 8, "bold")))
+
+        note_raw = (p.notes or "").strip().splitlines()
+        if note_raw:
+            preview = note_raw[0].strip()
+            if len(preview) > 54:
+                preview = preview[:53].rstrip() + "…"
+            if preview:
+                lines.append((f"„{preview}“", muted, (UI_SERIF_FONT, 8, "italic")))
+
+        self._hide_canvas_tooltip()
+        try:
+            win = tk.Toplevel(self)
+            win.wm_overrideredirect(True)
+            try:
+                win.wm_attributes("-topmost", True)
+            except tk.TclError:
+                pass
+            win.configure(bg=border)
+            inner = tk.Frame(win, bg=bg, bd=0)
+            inner.pack(padx=1, pady=1)
+            tk.Frame(inner, bg=bar_col, height=3).pack(fill=tk.X)
+            body = tk.Frame(inner, bg=bg, padx=9, pady=6)
+            body.pack(fill=tk.BOTH)
+            for txt, col, fnt in lines:
+                tk.Label(
+                    body, text=txt, bg=bg, fg=col, font=fnt, justify=tk.LEFT, wraplength=260, anchor="w"
+                ).pack(anchor="w")
+            win.update_idletasks()
+            x = rx + 14
+            y = ry + 14
+            sw = win.winfo_screenwidth()
+            sh = win.winfo_screenheight()
+            ww = win.winfo_reqwidth()
+            wh = win.winfo_reqheight()
+            if x + ww > sw - 10:
+                x = max(10, rx - ww - 14)
+            if y + wh > sh - 10:
+                y = max(10, ry - wh - 14)
+            win.wm_geometry(f"+{x}+{y}")
+            self._canvas_tooltip_win = win
+        except tk.TclError:
+            self._hide_canvas_tooltip()
+
+    def _update_minimap_visibility(self) -> None:
+        if self._minimap_frame is None or not self._minimap_frame.winfo_exists():
+            return
+        show = bool(self.minimap_var.get()) and bool(self._layout and len(self._layout.nodes) >= 4)
+        if show:
+            self._minimap_frame.place(relx=1.0, rely=1.0, x=-24, y=-54, anchor="se")
+            self._minimap_frame.lift()
+            self._redraw_minimap()
+        else:
+            self._minimap_frame.place_forget()
+
+    def _redraw_minimap(self, theme: dict | None = None) -> None:
+        mc = self._minimap_canvas
+        if mc is None or not mc.winfo_exists():
+            return
+        if not self._layout or not self._layout.nodes:
+            mc.delete("all")
+            self._minimap_bounds = None
+            self._minimap_scale_info = None
+            return
+        th = theme or get_theme(self.theme_name.get())
+        tokens = get_theme_tokens(th)
+        mc.delete("all")
+        mc.configure(bg=str(tokens["minimap_bg"]))
+
+        mw = max(int(mc["width"]), 160)
+        mh = max(int(mc["height"]), 96)
+        xs = [n.x for n in self._layout.nodes]
+        ys = [n.y for n in self._layout.nodes]
+        min_x = min(xs) - BOX_W * 0.7
+        max_x = max(xs) + BOX_W * 0.7
+        min_y = min(ys) - BOX_H * 1.2
+        max_y = max(ys) + BOX_H * 0.8
+        span_x = max(max_x - min_x, 1.0)
+        span_y = max(max_y - min_y, 1.0)
+        pad = 10.0
+        sc = min((mw - 2 * pad) / span_x, (mh - 2 * pad) / span_y)
+        off_x = (mw - span_x * sc) / 2.0 - min_x * sc
+        off_y = (mh - span_y * sc) / 2.0 - min_y * sc
+        self._minimap_bounds = (min_x, min_y, max_x, max_y)
+        self._minimap_scale_info = (sc, off_x, off_y, 0.0)
+
+        edge_col = str(tokens["border_soft"])
+        for e in self._layout.edges:
+            mc.create_line(
+                e.x1 * sc + off_x,
+                e.y1 * sc + off_y,
+                e.x2 * sc + off_x,
+                e.y2 * sc + off_y,
+                fill=edge_col,
+                width=1.0,
+            )
+
+        acc = str(th.get("accent", "#d46b50"))
+        for n in self._layout.nodes:
+            p = self.tree.get_person(n.person_id)
+            bar_key = {"m": "male_bar", "f": "female_bar"}.get(p.gender if p else "d", "diverse_bar")
+            col = acc if n.person_id == self.selected_id else str(th.get(bar_key, acc))
+            nx = n.x * sc + off_x
+            ny = n.y * sc + off_y
+            nw = max(4.0, BOX_W * sc * 0.45)
+            nh = max(2.5, BOX_H * sc * 0.45)
+            mc.create_rectangle(
+                nx - nw,
+                ny - nh,
+                nx + nw,
+                ny + nh,
+                fill=col,
+                outline=str(th.get("text", "#222222")) if n.person_id == self.selected_id else "",
+                width=1.0 if n.person_id == self.selected_id else 0.0,
+            )
+        self._update_minimap_viewport()
+
+    def _update_minimap_viewport(self) -> None:
+        mc = self._minimap_canvas
+        if (
+            mc is None
+            or not mc.winfo_exists()
+            or not self._minimap_frame
+            or not self._minimap_frame.winfo_ismapped()
+            or self._minimap_scale_info is None
+        ):
+            return
+        mc.delete("viewport")
+        try:
+            x0_f, x1_f = self.canvas.xview()
+            y0_f, y1_f = self.canvas.yview()
+            sr_raw = self.canvas.cget("scrollregion")
+            if not sr_raw:
+                return
+            sr = [float(v) for v in str(sr_raw).split()]
+            if len(sr) != 4:
+                return
+        except Exception:
+            return
+        sc, off_x, off_y, _ = self._minimap_scale_info
+        tree_sc = max(self._applied_tree_scale, 1e-4)
+        sr_w = max(sr[2] - sr[0], 1.0)
+        sr_h = max(sr[3] - sr[1], 1.0)
+        vx1 = (sr[0] + x0_f * sr_w) / tree_sc
+        vx2 = (sr[0] + x1_f * sr_w) / tree_sc
+        vy1 = (sr[1] + y0_f * sr_h) / tree_sc
+        vy2 = (sr[1] + y1_f * sr_h) / tree_sc
+
+        mw = float(mc["width"])
+        mh = float(mc["height"])
+        rx1 = max(2.0, min(mw - 2.0, vx1 * sc + off_x))
+        ry1 = max(2.0, min(mh - 2.0, vy1 * sc + off_y))
+        rx2 = max(rx1 + 8.0, min(mw - 2.0, vx2 * sc + off_x))
+        ry2 = max(ry1 + 6.0, min(mh - 2.0, vy2 * sc + off_y))
+        tokens = get_theme_tokens(self.theme_name.get())
+        mc.create_rectangle(
+            rx1,
+            ry1,
+            rx2,
+            ry2,
+            outline=str(tokens["minimap_viewport"]),
+            width=1.6,
+            tags=("viewport",),
+        )
+
+    def _on_minimap_pan(self, e) -> None:
+        if self._minimap_scale_info is None:
+            return
+        sc, off_x, off_y, _ = self._minimap_scale_info
+        if sc <= 1e-6:
+            return
+        world_x = (e.x - off_x) / sc
+        world_y = (e.y - off_y) / sc
+        try:
+            sr_raw = self.canvas.cget("scrollregion")
+            sr = [float(v) for v in str(sr_raw).split()]
+            if len(sr) != 4:
+                return
+            x0_f, x1_f = self.canvas.xview()
+            y0_f, y1_f = self.canvas.yview()
+        except Exception:
+            return
+        tree_sc = max(self._applied_tree_scale, 1e-4)
+        sr_w = max(sr[2] - sr[0], 1.0)
+        sr_h = max(sr[3] - sr[1], 1.0)
+        cx = world_x * tree_sc
+        cy = world_y * tree_sc
+        fx = (cx - sr[0]) / sr_w - (x1_f - x0_f) / 2.0
+        fy = (cy - sr[1]) / sr_h - (y1_f - y0_f) / 2.0
+        self.canvas.xview_moveto(max(0.0, min(1.0, fx)))
+        self.canvas.yview_moveto(max(0.0, min(1.0, fy)))
+        self._update_minimap_viewport()
 
     def _on_canvas_motion(self, e) -> None:
         if self._drag_moved:
+            self._hide_canvas_tooltip()
             return
         pid = self._person_at_screen_pos(e.x, e.y)
         if pid == self._hovered_pid:
             return
         self._hovered_pid = pid
         self.canvas.delete("hover_ring")
+        self._hide_canvas_tooltip()
         if not pid:
             self.canvas.configure(cursor="")
             self.set_status(self._base_status_text)
@@ -2298,8 +2800,10 @@ class StammbaumApp(tk.Tk):
                 f"{p.full_name()}{span}  ·  {i18n.tr('canvas_hover_hint')}",
                 transient=True,
             )
+            self._schedule_canvas_tooltip(pid, e.x_root, e.y_root)
 
     def _on_canvas_leave(self, _e=None) -> None:
+        self._hide_canvas_tooltip()
         if self._hovered_pid is not None:
             self._hovered_pid = None
             self.canvas.delete("hover_ring")
@@ -2317,6 +2821,7 @@ class StammbaumApp(tk.Tk):
         return None
 
     def _on_press(self, e) -> None:
+        self._hide_canvas_tooltip()
         self._pan_start = [e.x, e.y]
         self._drag_moved = False
         self.canvas.scan_mark(e.x, e.y)
@@ -2326,11 +2831,14 @@ class StammbaumApp(tk.Tk):
         dy = abs(e.y - self._pan_start[1])
         if dx + dy > 4:
             self._drag_moved = True
+            self._hide_canvas_tooltip()
         if self._drag_moved:
             self.canvas.scan_dragto(e.x, e.y, gain=1)
+            self._update_minimap_viewport()
 
     def _on_release(self, e) -> None:
         if self._drag_moved:
+            self._update_minimap_viewport()
             return
         pid = self._person_at_screen_pos(e.x, e.y)
         if pid:
@@ -2408,12 +2916,14 @@ class StammbaumApp(tk.Tk):
         cx = self.canvas.canvasx(sx)
         cy = self.canvas.canvasy(sy)
         self._hovered_pid = None
+        self._hide_canvas_tooltip()
         self.canvas.delete("hover_ring")
         self.scale = new_scale
         self._applied_tree_scale = new_scale
         self.canvas.scale("tree", cx, cy, actual, actual)
         self.canvas.configure(scrollregion=self.canvas.bbox("tree") or (0, 0, 1, 1))
         self.zoom_label.configure(text=f"{int(round(self.scale * 100))} %")
+        self._update_minimap_viewport()
 
     def zoom_step(self, factor: float) -> None:
         w = max(self.canvas.winfo_width() // 2, 1)
@@ -3331,17 +3841,20 @@ class StammbaumApp(tk.Tk):
     # ---------------------------------------------------------- Zusatzfenster
     def open_search(self) -> None:
         self.apply_editor_safely()
+        pal = self._current_ui_palette()
         dlg = tk.Toplevel(self)
+        self._style_dialog(dlg)
         dlg.title(i18n.tr("search"))
-        dlg.geometry("400x440")
+        dlg.geometry("420x460")
         dlg.transient(self)
         entry = ttk.Entry(dlg)
-        entry.pack(fill=tk.X, padx=10, pady=10)
+        entry.pack(fill=tk.X, padx=12, pady=(12, 8))
         entry.focus_set()
 
         frame = ttk.Frame(dlg)
-        frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 10))
-        lst = tk.Listbox(frame)
+        frame.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 12))
+        lst = tk.Listbox(frame, font=(UI_FONT, 9))
+        self._style_tk_listbox(lst)
         sb = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=lst.yview)
         lst.configure(yscrollcommand=sb.set)
         lst.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -3359,7 +3872,10 @@ class StammbaumApp(tk.Tk):
                 if not q or q in searchable:
                     shown.append(p)
                     lst.insert(tk.END, f"{p.full_name()}  {p.life_span()}")
-                    lst.itemconfig(tk.END, {"fg": "#777777" if p.death_date else "#111111"})
+                    lst.itemconfig(
+                        tk.END,
+                        {"fg": str(pal["ui_muted"]) if p.death_date else str(pal["ui_text"])},
+                    )
 
         def jump(_event=None):
             sel = lst.curselection()
@@ -3375,12 +3891,16 @@ class StammbaumApp(tk.Tk):
     def open_timeline(self) -> None:
         self.apply_editor_safely()
         dlg = tk.Toplevel(self)
+        self._style_dialog(dlg)
         dlg.title(i18n.tr("timeline"))
-        dlg.geometry("600x480")
+        dlg.geometry("620x480")
         dlg.transient(self)
-        frame = ttk.Frame(dlg, padding=10)
+        frame = ttk.Frame(dlg, padding=12)
         frame.pack(fill=tk.BOTH, expand=True)
-        text = tk.Text(frame, wrap=tk.WORD, font=("Consolas" if sys.platform == "win32" else "TkFixedFont", 10))
+        text = tk.Text(
+            frame, wrap=tk.WORD, padx=8, pady=8, font=("Consolas" if sys.platform == "win32" else "TkFixedFont", 10)
+        )
+        self._style_tk_text(text)
         sb = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=text.yview)
         text.configure(yscrollcommand=sb.set)
         text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -3395,10 +3915,14 @@ class StammbaumApp(tk.Tk):
     def open_statistics(self) -> None:
         self.apply_editor_safely()
         dlg = tk.Toplevel(self)
+        self._style_dialog(dlg)
         dlg.title(i18n.tr("statistics"))
-        dlg.geometry("480x500")
+        dlg.geometry("500x500")
         dlg.transient(self)
-        text = tk.Text(dlg, wrap=tk.WORD, padx=12, pady=12)
+        frame = ttk.Frame(dlg, padding=12)
+        frame.pack(fill=tk.BOTH, expand=True)
+        text = tk.Text(frame, wrap=tk.WORD, padx=12, pady=12, font=(UI_FONT, 10))
+        self._style_tk_text(text)
         text.pack(fill=tk.BOTH, expand=True)
         s = compute_statistics(self.tree)
         g = s["gender_counts"]
@@ -3427,9 +3951,11 @@ class StammbaumApp(tk.Tk):
             messagebox.showinfo(i18n.tr("relationship_calc"), "Mindestens zwei Personen im Stammbaum erforderlich.")
             return
 
+        pal = self._current_ui_palette()
         dlg = tk.Toplevel(self)
+        self._style_dialog(dlg)
         dlg.title(i18n.tr("relationship_calc"))
-        dlg.geometry("500x400")
+        dlg.geometry("520x420")
         dlg.transient(self)
 
         rev_map = {pid: lbl for lbl, pid in mapping.items()}
@@ -3446,12 +3972,13 @@ class StammbaumApp(tk.Tk):
         ttk.Label(top, text="Person B:").pack(anchor=tk.W)
         ttk.Combobox(top, textvariable=p2_var, values=labels, state="readonly").pack(fill=tk.X, pady=(2, 8))
 
-        result_lbl = ttk.Label(top, text="", font=("TkDefaultFont", 11, "bold"), wraplength=460)
-        detail_lbl = ttk.Label(top, text="", foreground="#555555", wraplength=460)
+        result_lbl = ttk.Label(top, text="", font=(UI_SERIF_FONT, 11, "bold"), wraplength=460)
+        detail_lbl = ttk.Label(top, text="", foreground=str(pal["ui_muted"]), wraplength=460)
 
         path_frame = ttk.LabelFrame(dlg, text="Verbindungspfad (Doppelklick zum Springen)", padding=8)
         path_frame.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 12))
-        path_lst = tk.Listbox(path_frame)
+        path_lst = tk.Listbox(path_frame, font=(UI_FONT, 9))
+        self._style_tk_listbox(path_lst)
         path_sb = ttk.Scrollbar(path_frame, orient=tk.VERTICAL, command=path_lst.yview)
         path_lst.configure(yscrollcommand=path_sb.set)
         path_lst.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -3489,8 +4016,11 @@ class StammbaumApp(tk.Tk):
     def open_plausibility_check(self) -> None:
         self.apply_editor_safely()
         issues = check_plausibility(self.tree)
+        pal = self._current_ui_palette()
+        is_dark = bool(pal["is_dark"])
 
         dlg = tk.Toplevel(self)
+        self._style_dialog(dlg)
         dlg.title(i18n.tr("plausibility_check"))
         dlg.geometry("640x440")
         dlg.transient(self)
@@ -3505,23 +4035,24 @@ class StammbaumApp(tk.Tk):
             if issues
             else "Keine Auffälligkeiten gefunden – der Stammbaum wirkt plausibel!"
         )
-        ttk.Label(header, text=summary, font=("TkDefaultFont", 9, "bold")).pack(anchor=tk.W)
+        ttk.Label(header, text=summary, font=(UI_FONT, 9, "bold")).pack(anchor=tk.W)
 
         frame = ttk.Frame(dlg, padding=(12, 0, 12, 12))
         frame.pack(fill=tk.BOTH, expand=True)
-        lst = tk.Listbox(frame)
+        lst = tk.Listbox(frame, font=(UI_FONT, 9))
+        self._style_tk_listbox(lst)
         sb = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=lst.yview)
         lst.configure(yscrollcommand=sb.set)
         lst.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         sb.pack(side=tk.RIGHT, fill=tk.Y)
 
         sev_meta = {
-            "error": ("[FEHLER]", "#b02a2a"),
-            "warning": ("[WARNUNG]", "#9c6500"),
-            "info": ("[INFO]", "#2b5b84"),
+            "error": ("[FEHLER]", "#ff8a8a" if is_dark else "#b02a2a"),
+            "warning": ("[WARNUNG]", "#f5c56b" if is_dark else "#9c6500"),
+            "info": ("[INFO]", "#7fc4f5" if is_dark else "#2b5b84"),
         }
         for item in issues:
-            tag, fg = sev_meta.get(item.get("severity", "info"), ("[INFO]", "#333333"))
+            tag, fg = sev_meta.get(item.get("severity", "info"), ("[INFO]", str(pal["ui_text"])))
             lst.insert(tk.END, f"{tag}  {item.get('message', '')}")
             lst.itemconfig(tk.END, {"fg": fg})
 
@@ -3863,8 +4394,9 @@ class StammbaumApp(tk.Tk):
         cfg = load_ai_config()
 
         dlg = tk.Toplevel(self)
+        self._style_dialog(dlg)
         dlg.title(i18n.tr("ai_settings"))
-        dlg.geometry("500x360")
+        dlg.geometry("500x370")
         dlg.transient(self)
         dlg.grab_set()
 
@@ -3949,6 +4481,7 @@ class StammbaumApp(tk.Tk):
     def open_ai_quick_entry(self) -> None:
         self.apply_editor_safely()
         dlg = tk.Toplevel(self)
+        self._style_dialog(dlg)
         dlg.title(i18n.tr("ai_quick_entry"))
         dlg.geometry("620x540")
         dlg.transient(self)
@@ -3966,7 +4499,8 @@ class StammbaumApp(tk.Tk):
 
         in_frame = ttk.Frame(dlg, padding=(12, 0, 12, 6))
         in_frame.pack(fill=tk.BOTH, expand=True)
-        in_text = tk.Text(in_frame, height=8, wrap=tk.WORD)
+        in_text = tk.Text(in_frame, height=8, wrap=tk.WORD, font=(UI_FONT, 9))
+        self._style_tk_text(in_text)
         in_sb = ttk.Scrollbar(in_frame, orient=tk.VERTICAL, command=in_text.yview)
         in_text.configure(yscrollcommand=in_sb.set)
         in_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -3976,7 +4510,8 @@ class StammbaumApp(tk.Tk):
 
         preview_frame = ttk.LabelFrame(dlg, text="Vorschau (erkannte Personen & Familien)", padding=6)
         preview_frame.pack(fill=tk.BOTH, expand=True, padx=12, pady=(4, 6))
-        prev_text = tk.Text(preview_frame, height=8, wrap=tk.WORD, state=tk.DISABLED)
+        prev_text = tk.Text(preview_frame, height=8, wrap=tk.WORD, state=tk.DISABLED, font=(UI_FONT, 9))
+        self._style_tk_text(prev_text)
         prev_sb = ttk.Scrollbar(preview_frame, orient=tk.VERTICAL, command=prev_text.yview)
         prev_text.configure(yscrollcommand=prev_sb.set)
         prev_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -4256,6 +4791,22 @@ class StammbaumApp(tk.Tk):
             dlg, text=i18n.tr("ai_design_apply"), style="Accent.TButton", state="disabled"
         )
 
+        # Fortschrittsleiste + Status für nicht-blockierende KI-Anfragen (z. B. Mistral)
+        progress_row = ttk.Frame(dlg, padding=(14, 0, 14, 4))
+        progress_row.pack(fill=tk.X)
+        ai_status_lbl = ttk.Label(progress_row, text="", style="Muted.TLabel")
+        ai_status_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ai_progress = ttk.Progressbar(
+            progress_row, mode="indeterminate", length=140, style="Horizontal.TProgressbar"
+        )
+
+        gen_state: dict[str, object] = {
+            "busy": False,
+            "token": 0,
+            "timer_id": None,
+            "started_at": 0.0,
+        }
+
         def render_proposal(prop: dict) -> None:
             state["proposal"] = prop
             t_spec = prop.get("theme", {})
@@ -4302,18 +4853,124 @@ class StammbaumApp(tk.Tk):
             rat_text.configure(state=tk.DISABLED)
             apply_btn.configure(state="normal")
 
-        def do_generate() -> None:
+        def _stop_progress(msg: str = "") -> None:
+            gen_state["busy"] = False
+            tid = gen_state.get("timer_id")
+            if tid is not None:
+                try:
+                    dlg.after_cancel(tid)
+                except Exception:
+                    pass
+                gen_state["timer_id"] = None
             try:
-                cfg = load_ai_config() if use_ai_var.get() else None
-                prop = suggest_ai_design(
-                    self.tree,
-                    config=cfg,
-                    mood_prompt=mood_var.get().strip(),
-                    use_ai=bool(use_ai_var.get()),
-                )
-                render_proposal(prop)
-            except Exception as exc:
-                messagebox.showerror("KI-Designvorschlag", str(exc), parent=dlg)
+                if dlg.winfo_exists():
+                    ai_progress.stop()
+                    ai_progress.pack_forget()
+                    ai_status_lbl.configure(text=msg)
+                    gen_btn.configure(state="normal")
+                    apply_btn.configure(state="normal" if state.get("proposal") else "disabled")
+            except tk.TclError:
+                pass
+
+        def _tick_timer(req_token: int, provider_label: str) -> None:
+            if not gen_state["busy"] or gen_state["token"] != req_token:
+                return
+            try:
+                if not dlg.winfo_exists():
+                    return
+                elapsed = int(max(0.0, time.monotonic() - float(gen_state["started_at"])))
+                if i18n.get_language() == "de":
+                    ai_status_lbl.configure(text=f"Anfrage an {provider_label} läuft … ({elapsed} s)")
+                else:
+                    ai_status_lbl.configure(text=f"Requesting {provider_label} … ({elapsed}s)")
+                gen_state["timer_id"] = dlg.after(500, lambda: _tick_timer(req_token, provider_label))
+            except tk.TclError:
+                pass
+
+        def do_generate() -> None:
+            if gen_state["busy"]:
+                return
+            use_ai = bool(use_ai_var.get())
+            mood = mood_var.get().strip()
+            cfg = load_ai_config() if use_ai else None
+
+            if not use_ai or cfg is None or not cfg.has_api_key():
+                try:
+                    prop = suggest_ai_design(
+                        self.tree,
+                        config=cfg,
+                        mood_prompt=mood,
+                        use_ai=use_ai,
+                    )
+                    render_proposal(prop)
+                    ai_status_lbl.configure(
+                        text="Offline-Vorschlag erstellt." if i18n.get_language() == "de" else "Offline proposal ready."
+                    )
+                except Exception as exc:
+                    messagebox.showerror("KI-Designvorschlag", str(exc), parent=dlg)
+                return
+
+            req_token = int(gen_state["token"]) + 1
+            gen_state["token"] = req_token
+            gen_state["busy"] = True
+            gen_state["started_at"] = time.monotonic()
+            prov_key = cfg.effective_provider()
+            prov_label = PROVIDERS.get(prov_key, {}).get("label", prov_key.capitalize())
+
+            gen_btn.configure(state="disabled")
+            apply_btn.configure(state="disabled")
+            ai_progress.pack(side=tk.RIGHT, padx=(8, 0))
+            ai_progress.start(14)
+            _tick_timer(req_token, prov_label)
+
+            tree_snapshot = FamilyTree.from_dict(self.tree.to_dict())
+
+            def _worker() -> None:
+                prop_res = None
+                err_res: Exception | None = None
+                try:
+                    prop_res = suggest_ai_design(
+                        tree_snapshot,
+                        config=cfg,
+                        mood_prompt=mood,
+                        use_ai=True,
+                    )
+                except Exception as exc:
+                    err_res = exc
+
+                def _finish() -> None:
+                    if gen_state["token"] != req_token:
+                        return
+                    elapsed = int(max(0.0, time.monotonic() - float(gen_state["started_at"])))
+                    if err_res is not None:
+                        _stop_progress(
+                            f"Fehler nach {elapsed} s – bitte erneut versuchen oder Offline-Entwurf nutzen."
+                            if i18n.get_language() == "de"
+                            else f"Failed after {elapsed}s — retry or use offline proposal."
+                        )
+                        try:
+                            if dlg.winfo_exists():
+                                messagebox.showerror("KI-Designvorschlag", str(err_res), parent=dlg)
+                        except tk.TclError:
+                            pass
+                    elif isinstance(prop_res, dict):
+                        _stop_progress(
+                            f"KI-Vorschlag von {prov_label} erhalten ({elapsed} s)."
+                            if i18n.get_language() == "de"
+                            else f"Received AI proposal from {prov_label} ({elapsed}s)."
+                        )
+                        try:
+                            if dlg.winfo_exists():
+                                render_proposal(prop_res)
+                        except tk.TclError:
+                            pass
+
+                try:
+                    dlg.after(0, _finish)
+                except tk.TclError:
+                    pass
+
+            threading.Thread(target=_worker, daemon=True).start()
 
         def do_apply() -> None:
             prop = state.get("proposal")
@@ -4339,9 +4996,8 @@ class StammbaumApp(tk.Tk):
 
         btns = ttk.Frame(dlg, padding=(14, 6, 14, 14))
         btns.pack(fill=tk.X)
-        ttk.Button(btns, text=i18n.tr("ai_design_generate"), command=do_generate).pack(
-            side=tk.LEFT, padx=(0, 8)
-        )
+        gen_btn = ttk.Button(btns, text=i18n.tr("ai_design_generate"), command=do_generate)
+        gen_btn.pack(side=tk.LEFT, padx=(0, 8))
         apply_btn.pack(in_=btns, side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 8))
         ttk.Button(btns, text=i18n.tr("cancel"), command=dlg.destroy).pack(side=tk.LEFT)
 
@@ -4735,6 +5391,8 @@ class StammbaumApp(tk.Tk):
     ) -> None:
         """Zeichnet ein liebevolles Bilderbuch-Dekor und Familienwappen auf den Canvas-Hintergrund."""
         artwork = str(theme.get("artwork", "minimal") or "minimal")
+        show_ornaments = bool(self.ornaments_var.get())
+        tokens = get_theme_tokens(theme)
         page_bg = str(self.bg_color.get() or theme["bg"])
         is_dark = bool(theme.get("is_dark", False))
         card_r = float(theme.get("card_radius", 8.0))
@@ -4758,7 +5416,7 @@ class StammbaumApp(tk.Tk):
         tags = ("tree", "bg_art")
 
         # 0. Warmer Bilderbuch-Rahmen + gesteppte Innennaht
-        if card_r > 0.0 and artwork != "minimal":
+        if show_ornaments and card_r > 0.0 and artwork != "minimal":
             frame_fill = _blend_hex(
                 page_bg, theme.get("header_bg", page_bg), 0.28 if not is_dark else 0.18
             )
@@ -4770,14 +5428,21 @@ class StammbaumApp(tk.Tk):
                 x0 + 8, y0 + 8, x1 - 8, y1 - 8, min(15.0, card_r + 2.0),
                 fill="", outline=stitch_col, width=1.0, dash=(4, 5), tags=tags,
             )
-        elif artwork != "minimal":
+        elif show_ornaments and artwork != "minimal":
             self.canvas.create_rectangle(x0, y0, x1, y1, outline=soft_3, width=1.2, tags=tags)
             self.canvas.create_rectangle(
                 x0 + 6, y0 + 6, x1 - 6, y1 - 6, outline=_blend_hex(page_bg, acc, 0.24), width=0.8, tags=tags
             )
+        elif not show_ornaments:
+            self._create_rounded_rect(
+                x0, y0, x1, y1, min(16.0, card_r + 4.0) if card_r > 0.0 else 0.0,
+                fill="", outline=soft_3, width=1.0, tags=tags,
+            )
 
-        # 1. Alle 7 kuratierten Dekor-Artworks
-        if artwork == "botanical":
+        # 1. Alle 7 kuratierten Dekor-Artworks (optional umschaltbar)
+        if not show_ornaments:
+            pass
+        elif artwork == "botanical":
             cx = w / 2.0
             canopy_y = h * 0.42
             self.canvas.create_oval(
@@ -5013,14 +5678,55 @@ class StammbaumApp(tk.Tk):
                 self.canvas.create_line(cx, cy + dy * 24, cx, cy, cx + dx * 24, cy, fill=orn, width=1.6, tags=tags)
                 self.canvas.create_oval(cx - 2.5, cy - 2.5, cx + 2.5, cy + 2.5, fill=acc, outline="", tags=tags)
 
+        # 1b. Gebündelte Heritage-Illustrationen (Wasserzeichen & botanische Eck-Ornamente, mit Fallback)
+        if show_ornaments and theme_supports_heritage_art(theme):
+            wm_op = float(tokens.get("watermark_opacity", 0.14))
+            wm_sz = int(min(max(min(w, h) * 0.66, 260.0), 520.0))
+            wm_tint = str(theme.get("ornament_color") or acc) if is_dark else None
+            wm_img = self._get_cached_asset(
+                "assets/tree_watermark.png", wm_sz, wm_sz, opacity=wm_op, tint_hex=wm_tint
+            )
+            if wm_img is not None:
+                self._photo_refs.append(wm_img)
+                self.canvas.create_image(w / 2.0, h * 0.50, image=wm_img, tags=tags)
+
+            orn_op = float(tokens.get("ornament_opacity", 0.58))
+            c_sz = int(min(max(min(w, h) * 0.16, 70.0), 112.0))
+            c_tint = str(theme.get("ornament_color") or acc) if is_dark else None
+            corners = (
+                (x0 + 10.0, y0 + 10.0, tk.NW, False, False),
+                (x1 - 10.0, y0 + 10.0, tk.NE, True, False),
+                (x0 + 10.0, y1 - 10.0, tk.SW, False, True),
+                (x1 - 10.0, y1 - 10.0, tk.SE, True, True),
+            )
+            for cx_c, cy_c, anch, fx, fy in corners:
+                c_img = self._get_cached_asset(
+                    "assets/corner_ornament.png",
+                    c_sz,
+                    c_sz,
+                    opacity=orn_op,
+                    flip_x=fx,
+                    flip_y=fy,
+                    tint_hex=c_tint,
+                )
+                if c_img is not None:
+                    self._photo_refs.append(c_img)
+                    self.canvas.create_image(cx_c, cy_c, anchor=anch, image=c_img, tags=tags)
+
         # 2. Schwebendes Familien-Titel-Wappen über dem Stammbaum
         title_txt = banner_title or i18n.tr("tree_banner_title")
         eff_motto = self._active_motto or str(theme.get("motto") or "")
         crest_cx = w / 2.0
         crest_cy = -46.0
-        plaque_w = min(max(260.0, len(title_txt) * 10.5 + 96.0), max(w - 40.0, 320.0))
-        plaque_h = 46.0 if eff_motto else 34.0
-        plaque_r = 0.0 if card_r <= 0.0 else min(16.0, plaque_h / 2.0)
+        plaque_crest = (
+            self._get_cached_asset("assets/crest.png", 26, 26)
+            if show_ornaments
+            else None
+        )
+        crest_extra = 26.0 if plaque_crest is not None else 0.0
+        plaque_w = min(max(260.0, len(title_txt) * 10.5 + 96.0 + crest_extra), max(w - 40.0, 340.0))
+        plaque_h = 46.0 if eff_motto else 36.0
+        plaque_r = 0.0 if card_r <= 0.0 else min(18.0, plaque_h / 2.0)
         plaque_bg = str(theme.get("header_bg") or theme.get("box_fill") or "#fffdf7")
         plaque_border = str(theme.get("box_outline") or acc)
         sh_col = str(theme.get("box_shadow") or _blend_hex(page_bg, line_col, 0.25))
@@ -5033,18 +5739,23 @@ class StammbaumApp(tk.Tk):
         self._create_rounded_rect(
             px1, py1, px2, py2, plaque_r, fill=plaque_bg, outline=plaque_border, width=1.2, tags=tags
         )
+        if plaque_crest is not None:
+            self._photo_refs.append(plaque_crest)
+            self.canvas.create_image(px1 + 22.0, crest_cy, image=plaque_crest, tags=tags)
         # Zarte Seiten-Schnörkel im Titel-Banner
         fl_y = crest_cy - 6.0 if eff_motto else crest_cy
+        txt_cx = crest_cx + (8.0 if plaque_crest is not None else 0.0)
         approx_tw = len(title_txt) * 8.2
-        fl_left = max(px1 + 14.0, crest_cx - approx_tw / 2.0 - 26.0)
-        fl_right = min(px2 - 14.0, crest_cx + approx_tw / 2.0 + 26.0)
-        if fl_left - (px1 + 12.0) > 10.0:
-            self.canvas.create_line(px1 + 12.0, fl_y, fl_left, fl_y, fill=acc, width=1.2, tags=tags)
+        left_start = px1 + (40.0 if plaque_crest is not None else 12.0)
+        fl_left = max(left_start + 2.0, txt_cx - approx_tw / 2.0 - 24.0)
+        fl_right = min(px2 - 14.0, txt_cx + approx_tw / 2.0 + 24.0)
+        if fl_left - left_start > 10.0:
+            self.canvas.create_line(left_start, fl_y, fl_left, fl_y, fill=acc, width=1.2, tags=tags)
             self.canvas.create_oval(fl_left - 2.5, fl_y - 2.5, fl_left + 2.5, fl_y + 2.5, fill=acc, outline="", tags=tags)
             self.canvas.create_line(fl_right, fl_y, px2 - 12.0, fl_y, fill=acc, width=1.2, tags=tags)
             self.canvas.create_oval(fl_right - 2.5, fl_y - 2.5, fl_right + 2.5, fl_y + 2.5, fill=acc, outline="", tags=tags)
         self.canvas.create_text(
-            crest_cx,
+            txt_cx,
             crest_cy - 7.0 if eff_motto else crest_cy,
             text=title_txt,
             fill=theme["text"],
@@ -5053,7 +5764,7 @@ class StammbaumApp(tk.Tk):
         )
         if eff_motto:
             self.canvas.create_text(
-                crest_cx,
+                txt_cx,
                 crest_cy + 11.0,
                 text=eff_motto,
                 fill=theme["subtext"],
@@ -5245,6 +5956,7 @@ class StammbaumApp(tk.Tk):
                 pass
             self._anim_after_id = None
         self._hovered_pid = None
+        self._hide_canvas_tooltip()
         self.canvas.configure(cursor="")
         self.canvas.delete("all")
         self._photo_refs.clear()
@@ -5288,6 +6000,7 @@ class StammbaumApp(tk.Tk):
                 layout_style=self.layout_style_key,
             )
         if not self._layout.nodes:
+            self._update_minimap_visibility()
             self.set_status("—")
             return
 
@@ -5357,6 +6070,7 @@ class StammbaumApp(tk.Tk):
         if bbox:
             pad = 80
             self.canvas.configure(scrollregion=(bbox[0] - pad, bbox[1] - pad, bbox[2] + pad, bbox[3] + pad))
+        self._update_minimap_visibility()
         self.set_status(f"{len(self._layout.nodes)} {i18n.tr('persons_in_view')}")
 
     def _animate_tree_in(self) -> None:
@@ -5392,6 +6106,7 @@ class StammbaumApp(tk.Tk):
             else:
                 self._anim_after_id = None
                 self.canvas.configure(scrollregion=self.canvas.bbox("tree") or (0, 0, 1, 1))
+                self._update_minimap_viewport()
 
         self._anim_after_id = self.after(26, lambda: step(0))
 

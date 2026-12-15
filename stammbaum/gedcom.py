@@ -42,10 +42,15 @@ def to_gedcom_date(text: str) -> str:
 
 
 def from_gedcom_date(text: str) -> str:
-    m = re.fullmatch(r"(\d{1,2}) ([A-Z]{3}) (\d{4})", text.strip().upper())
+    cleaned = text.strip().upper()
+    m = re.fullmatch(r"(\d{1,2}) ([A-Z]{3}) (\d{4})", cleaned)
     if m and m.group(2) in MONTHS_DE:
         mon = MONTHS_DE.index(m.group(2)) + 1
         return f"{int(m.group(1)):02d}.{mon:02d}.{m.group(3)}"
+    m = re.fullmatch(r"([A-Z]{3}) (\d{4})", cleaned)
+    if m and m.group(1) in MONTHS_DE:
+        mon = MONTHS_DE.index(m.group(1))
+        return f"{MONTHS_DE_NAME[mon]} {m.group(2)}"
     return text
 
 
@@ -114,6 +119,8 @@ def export_gedcom(tree: FamilyTree) -> str:
                     lines.append(f"2 PLAC {ev.place}")
                 if ev.note:
                     lines.append(f"2 NOTE {ev.note}")
+                if ev.verse:
+                    lines.append(f"2 _VERSE {ev.verse}")
             else:
                 lines.append("1 EVEN")
                 lines.append(f"2 TYPE {ev.kind}")
@@ -123,6 +130,8 @@ def export_gedcom(tree: FamilyTree) -> str:
                     lines.append(f"2 PLAC {ev.place}")
                 if ev.note:
                     lines.append(f"2 NOTE {ev.note}")
+                if ev.verse:
+                    lines.append(f"2 _VERSE {ev.verse}")
         for fam in tree.parent_families(p.id):
             if fam.id in fam_ids:
                 lines.append(f"1 FAMC {fam_ids[fam.id]}")
@@ -152,6 +161,8 @@ def export_gedcom(tree: FamilyTree) -> str:
                 lines.append(f"2 DATE {to_gedcom_date(f.marriage_date)}")
             if f.marriage_place:
                 lines.append(f"2 PLAC {f.marriage_place}")
+        if f.marriage_verse:
+            lines.append(f"1 _MVERSE {f.marriage_verse}")
         if f.divorce_date or f.divorce_place:
             lines.append("1 DIV")
             if f.divorce_date:
@@ -159,7 +170,8 @@ def export_gedcom(tree: FamilyTree) -> str:
             if f.divorce_place:
                 lines.append(f"2 PLAC {f.divorce_place}")
         if f.note:
-            lines.append(f"1 NOTE {f.note}")
+            for idx, note_line in enumerate(f.note.splitlines()):
+                lines.append(f"{'1 NOTE' if idx == 0 else '2 CONT'} {note_line}")
     lines.append("0 TRLR")
     return "\n".join(lines) + "\n"
 
@@ -293,7 +305,10 @@ def import_gedcom(text: str) -> FamilyTree:
                     if rel in RELATION_TYPES:
                         f.relation_type = rel
                         meta["explicit_reltype"] = True
+                elif tag == "_MVERSE":
+                    f.marriage_verse = value
                 elif tag == "NOTE":
+                    sub_tag = "NOTE"
                     f.note = value
         elif level == 2 and sub_tag:
             if current_tag == "INDI" and current in indi:
@@ -347,6 +362,8 @@ def import_gedcom(text: str) -> FamilyTree:
                         ev.place = value
                     elif tag == "NOTE":
                         ev.note = value
+                    elif tag == "_VERSE":
+                        ev.verse = value
                 elif sub_tag in ("Adoption", "Verlobung", "Umzug", "Taufe", "Beruf") and p.events:
                     ev = p.events[-1]
                     if tag == "DATE":
@@ -355,6 +372,8 @@ def import_gedcom(text: str) -> FamilyTree:
                         ev.place = value
                     elif tag == "NOTE":
                         ev.note = value
+                    elif tag == "_VERSE":
+                        ev.verse = value
             elif current_tag == "FAM" and current in fam_records:
                 f = fam_records[current]
                 if sub_tag == "MARR":
@@ -362,11 +381,18 @@ def import_gedcom(text: str) -> FamilyTree:
                         f.marriage_date = from_gedcom_date(value)
                     elif tag == "PLAC":
                         f.marriage_place = value
+                    elif tag == "_VERSE":
+                        f.marriage_verse = value
                 elif sub_tag == "DIV":
                     if tag == "DATE":
                         f.divorce_date = from_gedcom_date(value)
                     elif tag == "PLAC":
                         f.divorce_place = value
+                elif sub_tag == "NOTE":
+                    if tag == "CONT":
+                        f.note += "\n" + value
+                    elif tag == "CONC":
+                        f.note += value
                 elif sub_tag == "CHIL":
                     if tag == "PEDI" and current_chil and current:
                         crel = _map_pedi(value)

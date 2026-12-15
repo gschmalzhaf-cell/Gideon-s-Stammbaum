@@ -9,9 +9,12 @@ bzw. YYYY) abgeleitet, sofern das Datum maschinenlesbar ist.
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
 import uuid
 from dataclasses import dataclass, field, asdict
+from functools import lru_cache
 from pathlib import Path
 
 EVENT_KINDS = [
@@ -67,35 +70,66 @@ def new_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
+_DATE_QUALIFIER_RE = re.compile(
+    r"^(?:(?:ca\.?|um|etwa|vor|nach|abt\.?|bef\.?|aft\.?)\s+|~\s*)",
+    re.IGNORECASE,
+)
+
+
+def _valid_ymd(year: int, month: int | None = None, day: int | None = None) -> bool:
+    if year < 1 or year > 9999:
+        return False
+    if month is not None and not (1 <= month <= 12):
+        return False
+    if day is not None and not (1 <= day <= 31):
+        return False
+    return True
+
+
+@lru_cache(maxsize=4096)
 def date_sort_key(date_text: str) -> str:
     """Leitet aus einem Freitext-Datum einen sortierbaren Schlüssel ab.
 
-    Unterstützt "YYYY-MM-DD", "YYYY.MM.DD", "DD.MM.YYYY", "DD. Monat YYYY",
-    "Monat YYYY" sowie "YYYY". Unbekannte Formate liefern "".
+    Unterstützt "YYYY-MM-DD", "YYYY.MM.DD", "YYYY/MM/DD", "DD.MM.YYYY",
+    "DD. Monat YYYY", "Monat YYYY" sowie "YYYY" (optional mit vorangestellten
+    Genealogie-Zusätzen wie "ca.", "um", "vor", "nach", "etwa", "~").
+    Unbekannte oder ungültige Formate liefern "".
     """
-    if not date_text:
+    if not date_text or not isinstance(date_text, str):
         return ""
-    text = date_text.strip()
-    m = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", text)
+    text = _DATE_QUALIFIER_RE.sub("", date_text.strip()).strip()
+    if not text:
+        return ""
+    m = re.fullmatch(r"(\d{4})[-./](\d{1,2})[-./](\d{1,2})", text)
     if m:
-        return f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
-    m = re.fullmatch(r"(\d{4})\.(\d{1,2})\.(\d{1,2})", text)
-    if m:
-        return f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if _valid_ymd(y, mo, d):
+            return f"{y:04d}-{mo:02d}-{d:02d}"
+        return ""
     m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})\.(\d{4})", text)
     if m:
-        return f"{int(m.group(3)):04d}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
+        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if _valid_ymd(y, mo, d):
+            return f"{y:04d}-{mo:02d}-{d:02d}"
+        return ""
     m = re.fullmatch(r"(\d{1,2})\.?\s+([A-Za-zÄÖÜäöüß]+)\s+(\d{4})", text)
     if m and m.group(2).lower() in _MONTH_MAP:
-        mon = _MONTH_MAP[m.group(2).lower()]
-        return f"{int(m.group(3)):04d}-{mon:02d}-{int(m.group(1)):02d}"
+        d, mo, y = int(m.group(1)), _MONTH_MAP[m.group(2).lower()], int(m.group(3))
+        if _valid_ymd(y, mo, d):
+            return f"{y:04d}-{mo:02d}-{d:02d}"
+        return ""
     m = re.fullmatch(r"([A-Za-zÄÖÜäöüß]+)\s+(\d{4})", text)
     if m and m.group(1).lower() in _MONTH_MAP:
-        mon = _MONTH_MAP[m.group(1).lower()]
-        return f"{int(m.group(2)):04d}-{mon:02d}"
+        mo, y = _MONTH_MAP[m.group(1).lower()], int(m.group(2))
+        if _valid_ymd(y, mo):
+            return f"{y:04d}-{mo:02d}"
+        return ""
     m = re.fullmatch(r"(\d{4})", text)
     if m:
-        return f"{int(m.group(1)):04d}"
+        y = int(m.group(1))
+        if _valid_ymd(y):
+            return f"{y:04d}"
+        return ""
     return ""
 
 
@@ -881,6 +915,7 @@ class FamilyTree:
                     marriage_place=fam.marriage_place,
                     divorce_date=fam.divorce_date,
                     divorce_place=fam.divorce_place,
+                    marriage_verse=fam.marriage_verse,
                     note=fam.note,
                     events=list(fam.events),
                     relation_type=fam.relation_type,
@@ -929,10 +964,24 @@ class FamilyTree:
         return FamilyTree.from_dict(self.to_dict())
 
     def save(self, path: str | Path) -> None:
-        Path(path).write_text(
-            json.dumps(self.to_dict(), ensure_ascii=False, indent=2),
-            encoding="utf-8",
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(self.to_dict(), ensure_ascii=False, indent=2)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
         )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, target)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     @staticmethod
     def load(path: str | Path) -> "FamilyTree":

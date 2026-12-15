@@ -9,11 +9,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import html
+import http.client
 import json
 import mimetypes
 import os
 import re
+import socket
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -185,6 +188,60 @@ def _extract_error_detail(body: str) -> str:
     return snippet[:240]
 
 
+_RETRYABLE_HTTP_CODES = {408, 429, 500, 502, 503, 504}
+DEFAULT_LLM_TIMEOUT = 60
+DESIGN_LLM_TIMEOUT = 90
+_MAX_TIMEOUT_RETRIES = 1
+_MAX_RETRY_AFTER_SECONDS = 10.0
+
+
+def _is_timeout_exception(exc: BaseException) -> bool:
+    """Erkennt direkte und in URLError gekapselte Socket-/HTTP-Timeouts."""
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return True
+    if isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            return True
+        if reason is not None:
+            reason_txt = str(reason).lower()
+            if "timed out" in reason_txt or "timeout" in reason_txt:
+                return True
+    return False
+
+
+def _is_transient_network_exception(exc: BaseException) -> bool:
+    """Erkennt kurzzeitige Verbindungsabbrüche, bei denen ein erneuter Versuch sinnvoll ist."""
+    transient_types = (
+        http.client.RemoteDisconnected,
+        http.client.IncompleteRead,
+        ConnectionResetError,
+        ConnectionAbortedError,
+        BrokenPipeError,
+    )
+    if isinstance(exc, transient_types):
+        return True
+    if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, transient_types):
+        return True
+    return False
+
+
+def _parse_retry_after(headers: Any, default_delay: float) -> float:
+    """Liest einen optionalen Retry-After-Header (in Sekunden) sicher begrenzt aus."""
+    if headers is None:
+        return default_delay
+    raw = headers.get("Retry-After") if hasattr(headers, "get") else None
+    if not raw:
+        return default_delay
+    try:
+        secs = float(str(raw).strip())
+        if secs > 0:
+            return min(secs, _MAX_RETRY_AFTER_SECONDS)
+    except (TypeError, ValueError):
+        pass
+    return default_delay
+
+
 def _openai_endpoint(base_url: str) -> str:
     url = base_url.strip().rstrip("/")
     if not url:
@@ -193,6 +250,9 @@ def _openai_endpoint(base_url: str) -> str:
         return url
     if url.endswith("/v1"):
         return url + "/chat/completions"
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme in ("http", "https") and parsed.netloc and parsed.path in ("", "/"):
+        return url + "/v1/chat/completions"
     return url
 
 
@@ -201,7 +261,10 @@ def call_llm(
     system_prompt: str,
     user_prompt: str,
     json_mode: bool = False,
-    timeout: int = 45,
+    timeout: int = DEFAULT_LLM_TIMEOUT,
+    max_tokens: int | None = None,
+    max_retries: int = 2,
+    retry_backoff: float = 1.5,
 ) -> str:
     """Sendet eine Anfrage an den konfigurierten KI-Anbieter und liefert die Antwort."""
     provider = config.effective_provider()
@@ -223,8 +286,16 @@ def call_llm(
         url = f"{base_url.rstrip('/')}/models/{encoded_model}:generateContent?key={encoded_key}"
         headers = {
             "Content-Type": "application/json",
+            "Accept": "application/json",
             "User-Agent": "GideonsStammbaum/1.0",
         }
+        gen_cfg: dict[str, Any] = {
+            "temperature": 0.2 if json_mode else 0.7,
+        }
+        if max_tokens is not None and max_tokens > 0:
+            gen_cfg["maxOutputTokens"] = int(max_tokens)
+        if json_mode:
+            gen_cfg["responseMimeType"] = "application/json"
         payload: dict[str, Any] = {
             "contents": [
                 {
@@ -232,20 +303,17 @@ def call_llm(
                     "parts": [{"text": user_prompt}],
                 }
             ],
-            "generationConfig": {
-                "temperature": 0.2 if json_mode else 0.7,
-            },
+            "generationConfig": gen_cfg,
         }
         if system_prompt:
             payload["systemInstruction"] = {
                 "parts": [{"text": system_prompt}],
             }
-        if json_mode:
-            payload["generationConfig"]["responseMimeType"] = "application/json"
     else:
         url = _openai_endpoint(base_url)
         headers = {
             "Content-Type": "application/json",
+            "Accept": "application/json",
             "Authorization": f"Bearer {api_key}",
             "User-Agent": "GideonsStammbaum/1.0",
         }
@@ -258,50 +326,102 @@ def call_llm(
             "messages": messages,
             "temperature": 0.2 if json_mode else 0.7,
         }
+        if max_tokens is not None and max_tokens > 0:
+            payload["max_tokens"] = int(max_tokens)
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
 
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
+    attempts = max(1, int(max_retries) + 1)
+    timeout_retries_used = 0
+    response_format_retried = False
+    raw_body = ""
 
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw_body = resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        err_body = ""
+    attempt = 0
+    while attempt < attempts:
+        attempt += 1
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
         try:
-            err_body = exc.read().decode("utf-8", errors="replace")
-        except Exception:
-            pass
-        detail = _extract_error_detail(err_body)
-        if exc.code in (401, 403):
-            hint = "Ungültiger oder nicht berechtigter API-Schlüssel."
-        elif exc.code == 404:
-            hint = f"Endpunkt oder Modell „{model}“ nicht gefunden."
-        elif exc.code == 429:
-            hint = "Anfragelimit (Rate Limit) oder Kontingent überschritten."
-        else:
-            hint = f"Serverfehler von {meta['label']}."
-        msg = f"HTTP-Fehler {exc.code}: {hint}"
-        if detail:
-            msg += f" ({detail})"
-        raise RuntimeError(msg) from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(
-            f"Netzwerkfehler bei Verbindung zu {meta['label']}: {exc.reason}"
-        ) from exc
-    except TimeoutError as exc:
-        raise RuntimeError(
-            f"Zeitüberschreitung nach {timeout} Sekunden bei Anfrage an {meta['label']}."
-        ) from exc
-    except OSError as exc:
-        raise RuntimeError(
-            f"Verbindungsfehler bei Anfrage an {meta['label']}: {exc}"
-        ) from exc
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw_body = resp.read().decode("utf-8", errors="replace")
+            break
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            detail = _extract_error_detail(err_body)
+
+            # Manche OpenAI-kompatiblen oder älteren Modelle lehnen response_format ab -> einmalig ohne versuchen
+            if (
+                exc.code == 400
+                and provider != "gemini"
+                and "response_format" in payload
+                and not response_format_retried
+                and ("response_format" in detail.lower() or "json_object" in detail.lower())
+            ):
+                payload.pop("response_format", None)
+                response_format_retried = True
+                attempt -= 1
+                continue
+
+            if exc.code in _RETRYABLE_HTTP_CODES and attempt < attempts:
+                delay = _parse_retry_after(
+                    getattr(exc, "headers", None),
+                    retry_backoff * (2 ** (attempt - 1)),
+                )
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+
+            if exc.code in (401, 403):
+                hint = "Ungültiger oder nicht berechtigter API-Schlüssel."
+            elif exc.code == 404:
+                hint = f"Endpunkt oder Modell „{model}“ nicht gefunden."
+            elif exc.code == 408:
+                hint = f"Zeitüberschreitung auf Serverseite bei {meta['label']}."
+            elif exc.code == 429:
+                hint = "Anfragelimit (Rate Limit) oder Kontingent überschritten."
+            else:
+                hint = f"Serverfehler von {meta['label']}."
+            msg = f"HTTP-Fehler {exc.code}: {hint}"
+            if detail:
+                msg += f" ({detail})"
+            raise RuntimeError(msg) from exc
+        except (TimeoutError, socket.timeout, urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+            if _is_timeout_exception(exc):
+                if attempt < attempts and timeout_retries_used < _MAX_TIMEOUT_RETRIES:
+                    timeout_retries_used += 1
+                    delay = retry_backoff * (2 ** (attempt - 1))
+                    if delay > 0:
+                        time.sleep(delay)
+                    continue
+                attempts_info = f"{attempt} Versuche" if attempt > 1 else "1 Versuch"
+                raise RuntimeError(
+                    f"Zeitüberschreitung nach {timeout} Sekunden bei Anfrage an {meta['label']} "
+                    f"(Modell „{model}“, {attempts_info}). "
+                    f"Der Dienst antwortet aktuell zu langsam oder ist überlastet. "
+                    f"Bitte erneut versuchen oder ein schnelleres Modell (z. B. „{meta['model']}“) wählen."
+                ) from exc
+
+            if _is_transient_network_exception(exc) and attempt < attempts:
+                delay = retry_backoff * (2 ** (attempt - 1))
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+
+            if isinstance(exc, urllib.error.URLError):
+                raise RuntimeError(
+                    f"Netzwerkfehler bei Verbindung zu {meta['label']}: {exc.reason}"
+                ) from exc
+            raise RuntimeError(
+                f"Verbindungsfehler bei Anfrage an {meta['label']}: {exc}"
+            ) from exc
 
     try:
         data = json.loads(raw_body)
@@ -351,7 +471,9 @@ def test_connection(config: AIConfig) -> str:
         system_prompt="Du bist ein hilfreicher Assistent. Antworte sehr kurz auf Deutsch.",
         user_prompt="Antworte kurz mit: Verbindung erfolgreich.",
         json_mode=False,
-        timeout=20,
+        timeout=25,
+        max_tokens=64,
+        max_retries=1,
     )
 
 
@@ -3752,6 +3874,7 @@ def suggest_ai_design(
     config: AIConfig | None = None,
     mood_prompt: str = "",
     use_ai: bool = True,
+    timeout: int = DESIGN_LLM_TIMEOUT,
 ) -> dict[str, Any]:
     """Erstellt einen personalisierten Stammbaum-Designvorschlag (KI oder Offline-Kreativgenerator).
 
@@ -3768,25 +3891,21 @@ def suggest_ai_design(
     surnames_txt = ", ".join(profile["top_surnames"]) or "unbekannt"
     givens_txt = ", ".join(profile["sample_given_names"]) or "keine"
     places_txt = ", ".join(profile["top_places"]) or "keine"
-    mood_txt = (mood_prompt or "").strip() or "Keine spezielle Vorgabe – frei, herzlich und hochwertig gestalten."
+    mood_txt = (mood_prompt or "").strip() or "Frei, herzlich und hochwertig gestalten."
 
     system_prompt = (
-        "Du bist ein preisgekrönter Art Director für hochwertige, verspielte und stilvolle "
-        "Familienstammbaum-Poster (Etsy/Canva-Bestseller-Qualität). "
-        "Antworte AUSSCHLIESSLICH mit einem gültigen JSON-Objekt ohne zusätzlichen Text.\n\n"
-        "Wähle harmonische, gut lesbare Farben im #rrggbb-Format (hoher Kontrast zwischen "
-        "text/subtext und box_fill sowie zwischen ui_text und ui_bg/ui_surface).\n"
-        f"Erlaubte Werte:\n"
-        f"- artwork: {', '.join(ARTWORK_STYLES)}\n"
-        f"- connector_style: curved | orthogonal\n"
-        f"- layout_style: {', '.join(LAYOUT_STYLES.keys())}\n"
-        f"- card_style: classic | modern | double_border | banner | ornate\n"
-        f"- card_radius: Zahl zwischen 2.0 und 16.0\n\n"
-        "Erforderliches JSON-Schema:\n"
+        "Du bist Art Director für hochwertige Familienstammbaum-Poster. "
+        "Antworte AUSSCHLIESSLICH mit einem kompakten, gültigen JSON-Objekt ohne zusätzlichen Text.\n"
+        "Farben im #rrggbb-Format mit gutem Kontrast (text vs. box_fill).\n"
+        f"Erlaubte Werte: artwork=({', '.join(ARTWORK_STYLES)}), "
+        "connector_style=(curved|orthogonal), "
+        f"layout_style=({', '.join(LAYOUT_STYLES.keys())}), "
+        "card_style=(classic|modern|double_border|banner|ornate), card_radius=(2.0..16.0).\n"
+        "JSON-Schema:\n"
         "{\n"
-        '  "name": "z. B. Familie Schmalzhaf – Botanik",\n'
-        '  "rationale": "2-3 Sätze auf Deutsch, wie Nachname, Vornamen, Orte und Stimmung das Design inspiriert haben",\n'
-        '  "motto": "Kurzes poetisches Familienmotto auf Deutsch",\n'
+        '  "name": "Familien-Designname",\n'
+        '  "rationale": "2 kurze Sätze auf Deutsch zur Inspiration",\n'
+        '  "motto": "Kurzes Familienmotto auf Deutsch",\n'
         '  "monogram": "1-2 Großbuchstaben",\n'
         '  "artwork": "botanical",\n'
         '  "connector_style": "curved",\n'
@@ -3794,28 +3913,20 @@ def suggest_ai_design(
         '  "card_style": "banner",\n'
         '  "card_radius": 12.0,\n'
         '  "theme": {\n'
-        '    "bg": "#f8f4ea", "box_fill": "#fffdf8", "box_outline": "#5c7a56", "box_shadow": "#dde2d2",\n'
+        '    "is_dark": false, "bg": "#f8f4ea", "box_fill": "#fffdf8", "box_outline": "#5c7a56",\n'
         '    "text": "#263322", "subtext": "#5d6e58", "line": "#728f67", "accent": "#c48b47",\n'
-        '    "male": "#dfebd8", "female": "#f7e6d6", "diverse": "#eae5f2",\n'
-        '    "male_bar": "#587d52", "female_bar": "#c47d52", "diverse_bar": "#7f6c96",\n'
-        '    "couple_married": "#c48b47", "couple_unmarried": "#587d52", "couple_divorced": "#b0584d",\n'
-        '    "header_bg": "#ece6d6", "ornament_color": "#c5d7bd", "is_dark": false,\n'
-        '    "ui_bg": "#f0ebde", "ui_surface": "#fcfaf3", "ui_surface_alt": "#e4decb",\n'
-        '    "ui_border": "#c9c4b0", "ui_text": "#243020", "ui_muted": "#5a6b55",\n'
-        '    "ui_accent": "#587d52", "ui_accent_fg": "#ffffff"\n'
+        '    "male_bar": "#587d52", "female_bar": "#c47d52", "header_bg": "#ece6d6",\n'
+        '    "ornament_color": "#c5d7bd", "ui_bg": "#f0ebde", "ui_accent": "#587d52"\n'
         "  }\n"
         "}"
     )
 
     user_prompt = (
-        f"Entwirf ein individuelles Stammbaum-Design für diese Familie:\n"
-        f"- Titel: {profile['title'] or 'Familienstammbaum'}\n"
-        f"- Häufigste Nachnamen: {surnames_txt}\n"
-        f"- Vornamen im Baum: {givens_txt}\n"
-        f"- Geburts-/Lebensorte: {places_txt}\n"
-        f"- Personen: {profile['person_count']}, Familien: {profile['family_count']}, "
-        f"Generationen: {profile['generations']}, Zeitraum: {profile['year_span'] or 'unbekannt'}\n"
-        f"- Gewünschte Stimmung / Stilrichtung: {mood_txt}\n"
+        f"Familie: {profile['title'] or 'Familienstammbaum'}\n"
+        f"Nachnamen: {surnames_txt} | Vornamen: {givens_txt} | Orte: {places_txt}\n"
+        f"Umfang: {profile['person_count']} Personen, {profile['family_count']} Familien, "
+        f"{profile['generations']} Generationen, Zeitraum: {profile['year_span'] or 'unbekannt'}\n"
+        f"Stimmung/Stil: {mood_txt}"
     )
 
     raw_reply = call_llm(
@@ -3823,7 +3934,8 @@ def suggest_ai_design(
         system_prompt=system_prompt,
         user_prompt=user_prompt,
         json_mode=True,
-        timeout=45,
+        timeout=timeout,
+        max_tokens=900,
     )
 
     cleaned = _strip_json_fences(raw_reply)

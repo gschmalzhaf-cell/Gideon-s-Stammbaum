@@ -13,13 +13,18 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Abhängigkeiten installieren
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
       - name: Unit-Tests
         run: python -m unittest discover -s tests -v
       - name: Kompilierprüfung aller Module
         run: python -c "import compileall, sys; ok = compileall.compile_file('main.py', quiet=1) and compileall.compile_dir('stammbaum', quiet=1); sys.exit(0 if ok else 1)"
+      - name: Assets & Ressourcen-Auflösung prüfen
+        run: python -c "from PIL import Image; from stammbaum import asset_path, list_assets; assets = list_assets(); assert asset_path('icon.ico') and asset_path('icon.png'), 'Basis-Icons fehlen'; [Image.open(p).verify() for p in assets if p.suffix.lower() in ('.png', '.ico')]; print(f'{len(assets)} Assets geprüft OK')"

@@ -8,13 +8,18 @@ einzelnes ZIP-Archiv mit relativen ``media/``-Pfaden.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import stat
+import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
 from .model import FamilyTree
+
+MAX_BUNDLE_MEMBERS = 10_000
+MAX_BUNDLE_UNCOMPRESSED_BYTES = 512 * 1024 * 1024  # 512 MiB
 
 
 def _safe_filename(name: str) -> str:
@@ -110,14 +115,26 @@ def export_bundle(
     elif bg_image is not None:
         meta["bg_image"] = ""
 
-    with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        tree_bytes = json.dumps(cloned.to_dict(), ensure_ascii=False, indent=2).encode("utf-8")
-        zf.writestr("tree.json", tree_bytes)
-        if meta:
-            meta_bytes = json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8")
-            zf.writestr("meta.json", meta_bytes)
-        for src_file, rel_path in source_to_rel.items():
-            zf.write(src_file, arcname=rel_path)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{out_path.name}.", suffix=".tmp", dir=str(out_path.parent)
+    )
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(tmp_name, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            tree_bytes = json.dumps(cloned.to_dict(), ensure_ascii=False, indent=2).encode("utf-8")
+            zf.writestr("tree.json", tree_bytes)
+            if meta:
+                meta_bytes = json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8")
+                zf.writestr("meta.json", meta_bytes)
+            for src_file, rel_path in source_to_rel.items():
+                zf.write(src_file, arcname=rel_path)
+        os.replace(tmp_name, out_path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
     return out_path
 
@@ -132,8 +149,19 @@ def import_bundle(
     extract_root.mkdir(parents=True, exist_ok=True)
 
     with zipfile.ZipFile(archive_path, "r") as zf:
+        infos = zf.infolist()
+        if len(infos) > MAX_BUNDLE_MEMBERS:
+            raise ValueError(
+                f"Archiv enthält zu viele Einträge ({len(infos)} > {MAX_BUNDLE_MEMBERS})."
+            )
+        total_size = sum(max(0, info.file_size) for info in infos)
+        if total_size > MAX_BUNDLE_UNCOMPRESSED_BYTES:
+            raise ValueError(
+                "Archiv überschreitet die maximal zulässige entpackte Größe."
+            )
+
         validated: list[tuple[zipfile.ZipInfo, Path]] = []
-        for info in zf.infolist():
+        for info in infos:
             dest = _validate_zip_member(info, extract_root)
             validated.append((info, dest))
 
@@ -176,6 +204,14 @@ def import_bundle(
             person.photo = resolve_media(person.photo)
         if person.documents:
             person.documents = [resolve_media(doc) for doc in person.documents]
+        for ev in getattr(person, "events", []):
+            if getattr(ev, "images", None):
+                ev.images = [resolve_media(img) for img in ev.images]
+
+    for fam in tree.families.values():
+        for ev in getattr(fam, "events", []):
+            if getattr(ev, "images", None):
+                ev.images = [resolve_media(img) for img in ev.images]
 
     if isinstance(meta.get("bg_image"), str) and meta["bg_image"]:
         meta["bg_image"] = resolve_media(meta["bg_image"])

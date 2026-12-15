@@ -4,11 +4,20 @@ Windows-Desktop-Software zum einfachen Erfassen, Gestalten und Drucken des eigen
 
 ## Installation unter Windows (empfohlen)
 
-1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.6.1.exe`** herunterladen.
+1. Im Bereich **[Releases](../../releases)** die neueste Datei **`Gideons-Stammbaum-Setup-1.7.0.exe`** herunterladen.
 2. Doppelklicken und dem Installations-Assistenten folgen (keine Python-Installation und standardmäßig keine Administratorrechte nötig).
 3. Über das Startmenü oder die Desktop-Verknüpfung starten.
 
 Alternativ steht im Release auch eine **Portable-ZIP-Version** bereit (einfach entpacken und `GideonsStammbaum.exe` starten).
+
+## Neu in Version 1.7.0
+
+- **Botanisches Heritage-Artwork & App-Icon-Set (`assets/`)**: 7 abgestimmte Illustrationen – neues App-Icon (`icon.ico` / `icon.png`), Familienwappen (`crest.png`), Aquarell-Willkommensbanner (`gui_banner.png`), Kupferstich-Lebensbaum-Wasserzeichen (`tree_watermark.png`), gespiegelte Eck-Ornamente (`corner_ornament.png`) und Buchdeckel-Medaillon (`book_cover_art.png`) – mit automatischem Fallback und vollständiger Bündelung im Windows-Installer.
+- **GUI-Update („Familienatelier“)**: Wappen-Header, gerahmtes Aquarell-Willkommensbanner mit Tastenkürzel-Karte, Tooltips für Werkzeugleisten-Menüs & Zoom, einheitliches Theme-Styling für alle Dialoge sowie umschaltbare Dekor-Ornamente (`🌿 Dekor`) und Übersichtskarte.
+- **Anzeigen-Update (Stammbaum-Ansicht)**: Dezentes Lebensbaum-Wasserzeichen (auch für Dark-Mode-Themes eingefärbt), 4 gespiegelte botanische Eck-Ornamente, Wappen-Plakette, reichhaltige Personen-Hover-Tooltip-Karten sowie eine interaktive **Übersichtskarte (Minimap)** unten rechts mit Klick- und Zieh-Navigation.
+- **Export-Update (PDF, SVG & HTML-Familienbuch)**: Erbstück-Qualität in PDF, SVG und dem neuen druckfertigen HTML-Familienbuch (`stammbaum/htmlexport.py`) mit illustriertem Deckblatt, eingebettetem SVG-Stammbaum, gespiegelten Eck-Ornamenten, Wasserzeichen, Wappen-Medaillon, PDF-Bild-Deduplizierung und weiterhin komplett ohne Software-Branding.
+- **Mistral KI-Design Timeout-Fix**: Höhere Standard-Timeouts (90 s für Designvorschläge), automatische Wiederholungsversuche mit Backoff bei Timeouts/HTTP 429/5xx, kompakteres JSON-Schema mit `max_tokens`-Begrenzung, URL-Normalisierung sowie nicht-blockierender Hintergrund-Thread mit Fortschrittsbalken & Laufzeitanzeige im Dialog.
+- **Technische Updates**: Gemeinsame PyInstaller/Dev-Ressourcenauflösung (`resource_path` / `asset_path` / `list_assets`), atomares Speichern (JSON & `.stammbaum.zip`), reparierte Ereignis-Bild-Auflösung beim Bundle-Import inkl. Zip-Bomb-Schutz, Erhalt von Trauversen in Teilbäumen & Mehrseiten-Splits, gehärtete & gecachte Datums-Sortierung (inkl. `ca.` / `um` / `vor` / `nach` / `~`), GEDCOM-Roundtrip für Sprüche & mehrzeilige Familiennotizen, Familienereignisse in Statistik/Zeitstrahl sowie erweiterte CI-Tests (inkl. Python 3.13 & Asset-Bündelungsprüfung).
 
 ## Neu in Version 1.6.1
 
@@ -168,22 +177,24 @@ pythonw main.py
 
 ```
 main.py                  Einstiegspunkt (inkl. Datei-Parameter)
-assets/                  Windows-Anwendungssymbol (icon.ico / icon.png)
+assets/                  App-Icons & botanische Heritage-Illustrationen (icon.ico/png, crest, gui_banner, tree_watermark, corner_ornament, book_cover_art)
 packaging/installer.iss  Inno-Setup-Skript für den Windows-Installer
 stammbaum/
-  app.py                 Tkinter-GUI (Familienatelier, Karte, 17 Themes, 4 Layouts, KI-Design, Tab-Editor, Dialoge)
-  model.py               Datenmodell, flexible Beziehungen, Teilbaum-Filter & JSON
+  __init__.py            Version, App-Metadaten & gemeinsame PyInstaller/Dev-Ressourcenauflösung
+  app.py                 Tkinter-GUI (Familienatelier, Karte mit Minimap & Dekor, 17 Themes, 4 Layouts, KI-Design, Tab-Editor, Dialoge)
+  model.py               Datenmodell, flexible Beziehungen, Teilbaum-Filter & atomares JSON-Speichern
   layout.py              Klassisch-, Lebensbaum-, Horizontal-, Radial-, Ahnen- & Sanduhr-Layout + Seiten-Splitter
-  pdfexport.py           PDF- & SVG-Export (Familienbuch mit Bildern/Versen & Familienalbum, Generationen, Poster, Kacheln, Artworks, Kurven)
+  pdfexport.py           PDF- & SVG-Export (Familienbuch mit Bildern/Versen & Familienalbum, Generationen, Poster, Kacheln, Heritage-Artwork, Kurven)
+  htmlexport.py          Druckfertiges HTML-Familienbuch mit illustriertem Deckblatt, Inline-SVG-Baum & Polaroid-Karten
   analysis.py            Verwandtschaftsrechner, Plausibilitätsprüfung & saisonaler Geburtstagskalender
-  ai_assistant.py        KI-Bridge (Mistral/Gemini/Antigravity), KI-Designvorschlag & illustrierte HTML-Familienchronik
-  bundle.py              Portables Medien-Paket (.stammbaum.zip) Export & Import
-  gedcom.py              GEDCOM-Import/Export (inkl. Beziehungs- & Kind-Typen)
+  ai_assistant.py        KI-Bridge (Mistral/Gemini/Antigravity mit Retry/Backoff), KI-Designvorschlag & HTML-Familienchronik
+  bundle.py              Portables Medien-Paket (.stammbaum.zip) Export & Import (inkl. Ereignis-Bilder & Zip-Bomb-Schutz)
+  gedcom.py              GEDCOM-Import/Export (inkl. Beziehungs-/Kind-Typen & Verse)
   crypto.py              Kennwortschutz (PBKDF2 + HMAC)
   stats.py               Statistik + Zeitstrahl
   i18n.py                Sprachpakete (Deutsch/Englisch)
-  themes.py              17 Designs, 5 Kartenstile, 7 Artworks, 4 Layouts, Custom-Themes & Seitenformate
-tests/test_core.py       Unit-Tests
+  themes.py              17 Designs, Theme-Tokens, 5 Kartenstile, 7 Artworks, 4 Layouts, Custom-Themes & Seitenformate
+tests/                   Unit-Tests (test_core.py, test_ai_assistant.py, test_export_update.py, test_tech_updates.py)
 examples/                Beispiel-Stammbaum (Musterfamilie)
 ```
 

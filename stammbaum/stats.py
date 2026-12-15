@@ -47,6 +47,8 @@ def compute_statistics(tree: FamilyTree, reference_year: int | None = None) -> d
             event_kinds["Hochzeit"] += 1
         if fam.divorce_date:
             event_kinds["Scheidung"] += 1
+        for ev in getattr(fam, "events", []):
+            event_kinds[ev.kind] += 1
     births = sorted(y for y in (_birth_year(p) for p in persons) if y is not None)
     return {
         "persons_total": len(persons),
@@ -86,5 +88,8 @@ def timeline(tree: FamilyTree) -> list[tuple[str, str, str]]:
         if fam.divorce_date:
             entries.append((date_sort_key(fam.divorce_date) or "9999", fam.divorce_date,
                             f"Scheidung: {label}" + (f" ({fam.divorce_place})" if fam.divorce_place else "")))
+        for ev in getattr(fam, "events", []):
+            entries.append((date_sort_key(ev.date) or "9999", ev.date,
+                            f"{ev.kind}: {label}" + (f" ({ev.place})" if ev.place else "")))
     entries.sort(key=lambda e: e[0])
     return entries

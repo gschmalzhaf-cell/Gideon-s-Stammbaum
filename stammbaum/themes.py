@@ -797,6 +797,101 @@ def register_custom_theme(name: str, spec: dict) -> str:
     return clean_name
 
 
+def shift_hex(hex_color: str, delta: int) -> str:
+    """Verschiebt einen #rrggbb-Farbwert um delta (-255..+255) für Hover-/Active-Zustände."""
+    s = (hex_color or "").strip().lstrip("#")
+    if len(s) != 6:
+        return hex_color
+    try:
+        r = max(0, min(255, int(s[0:2], 16) + delta))
+        g = max(0, min(255, int(s[2:4], 16) + delta))
+        b = max(0, min(255, int(s[4:6], 16) + delta))
+        return f"#{r:02x}{g:02x}{b:02x}"
+    except ValueError:
+        return hex_color
+
+
+def blend_hex(c1: str, c2: str, t: float) -> str:
+    """Mischt zwei #rrggbb-Farben linear (t=0 -> c1, t=1 -> c2)."""
+    s1 = (c1 or "").strip().lstrip("#")
+    s2 = (c2 or "").strip().lstrip("#")
+    if len(s1) != 6:
+        return c2 if len(s2) == 6 else "#cccccc"
+    if len(s2) != 6:
+        return c1
+    ratio = max(0.0, min(1.0, float(t)))
+    try:
+        r1, g1, b1 = int(s1[0:2], 16), int(s1[2:4], 16), int(s1[4:6], 16)
+        r2, g2, b2 = int(s2[0:2], 16), int(s2[2:4], 16), int(s2[4:6], 16)
+        r = max(0, min(255, int(round(r1 + (r2 - r1) * ratio))))
+        g = max(0, min(255, int(round(g1 + (g2 - g1) * ratio))))
+        b = max(0, min(255, int(round(b1 + (b2 - b1) * ratio))))
+        return f"#{r:02x}{g:02x}{b:02x}"
+    except ValueError:
+        return c1
+
+
+def contrast_text_color(bg_hex: str) -> str:
+    """Liefert eine kontrastreiche Textfarbe (#ffffff oder #1f1a16) für einen Hintergrund."""
+    s = (bg_hex or "").strip().lstrip("#")
+    if len(s) != 6:
+        return "#1c1c1c"
+    try:
+        r = int(s[0:2], 16) / 255.0
+        g = int(s[2:4], 16) / 255.0
+        b = int(s[4:6], 16) / 255.0
+        lum = 0.299 * r + 0.587 * g + 0.114 * b
+        return "#ffffff" if lum < 0.58 else "#1f1a16"
+    except ValueError:
+        return "#1c1c1c"
+
+
+def theme_supports_heritage_art(theme: dict) -> bool:
+    """Gibt True zurück, wenn das Theme florale/botanische Heritage-Illustrationen harmonisch trägt."""
+    artwork = str(theme.get("artwork", "minimal") or "minimal")
+    return artwork != "minimal"
+
+
+def get_theme_tokens(name_or_theme: str | dict) -> dict[str, object]:
+    """Liefert abgeleitete Design-Tokens (GUI, Anzeige & Export) für ein Theme.
+
+    Mutiert ``THEMES`` nicht und funktioniert auch für benutzerdefinierte KI-Themes.
+    """
+    theme = dict(name_or_theme) if isinstance(name_or_theme, dict) else dict(get_theme(name_or_theme))
+    is_dark = bool(theme.get("is_dark", False))
+    bg = str(theme.get("bg", "#fbf4e6"))
+    box_fill = str(theme.get("box_fill", "#fffdf7"))
+    accent = str(theme.get("accent", "#d46b50"))
+    line = str(theme.get("line", "#6d8a68"))
+    orn = str(theme.get("ornament_color") or theme.get("box_shadow") or "#d4e0c8")
+    ui_surface = str(theme.get("ui_surface", box_fill))
+    ui_surface_alt = str(theme.get("ui_surface_alt", theme.get("header_bg", "#eadcc3")))
+    ui_border = str(theme.get("ui_border", line))
+    ui_accent = str(theme.get("ui_accent", accent))
+
+    artwork = str(theme.get("artwork", "minimal") or "minimal")
+    wm_opacity = 0.0 if artwork == "minimal" else (0.11 if is_dark else 0.14)
+    orn_opacity = 0.0 if artwork == "minimal" else (0.42 if is_dark else 0.62)
+
+    return {
+        "is_dark": is_dark,
+        "surface_tint": blend_hex(ui_surface, ui_accent, 0.08 if is_dark else 0.05),
+        "accent_soft": blend_hex(bg, accent, 0.22 if is_dark else 0.14),
+        "border_soft": blend_hex(bg, ui_border, 0.65),
+        "card_highlight": blend_hex(box_fill, "#ffffff", 0.14 if is_dark else 0.65),
+        "badge_bg": blend_hex(box_fill, accent, 0.22 if is_dark else 0.14),
+        "badge_fg": str(theme.get("text", "#2f241c")),
+        "focus_ring": blend_hex(bg, accent, 0.72),
+        "edge_highlight": blend_hex(line, accent, 0.65),
+        "minimap_bg": blend_hex(ui_surface, bg, 0.55),
+        "minimap_border": ui_border,
+        "minimap_viewport": ui_accent,
+        "ornament_tint": blend_hex(bg, orn, 0.50),
+        "watermark_opacity": wm_opacity,
+        "ornament_opacity": orn_opacity,
+        "supports_heritage_art": artwork != "minimal",
+    }
+
 
 # Seitenformate in PDF-Punkten (1 pt = 1/72 Zoll)
 PAGE_SIZES = {
